@@ -33,7 +33,7 @@ void TestPropagationBasedWCC() {
 
     // initialize
     double start = timer.Now();
-    graph_PreProcessForEachUnweightedEdge(g, DestinationOrient);
+    graph_PreProcessForEachUnweightedEdge(g, DestinationOrient, 8);
     int activity = g->Vertices;
     int iteration = 0;
     WCCChannel channel = {
@@ -58,24 +58,18 @@ void TestPropagationBasedWCC() {
         bitmap_ClearAll(channel.activitiesWriter);
     }
 
-    bool* counterBool = calloc(g->Vertices, sizeof(bool));
     Bitmap* counter = NewBitmap(g->Vertices);
     for (int i = 0; i < g->Vertices; i++) {
         uint32 j = vector_GetUint32(label, i);
         bitmap_Set(counter, j);
-        counterBool[j] = true;
     }
 
-    int n = 0;
-    for(int i =0; i < g->Vertices; i++){
-        n += counterBool[i];
-    }
     // LiveJournal  397380
     // Twitter2010 6271207
     printf("bitmap counter wcc: %d took: %fs\n", bitmap_GetSetBits(counter), timer.Since(start));
-    printf("simple counter wcc: %d took: %fs\n", n, timer.Since(start));
 
     vector_Close(label);
+    graph_PostProcessForEachUnweightedEdge(g);
 }
 
 int main() {

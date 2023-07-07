@@ -1,7 +1,6 @@
 #pragma once
-
 #include <assert.h>
-#include <fcntl.h>  // open()
+#include <fcntl.h>  // open() posix_fadvise()
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
@@ -9,8 +8,8 @@
 
 #include "../bitmap/bitmap.h"
 #include "../config/config.h"
-#include "../vector/vector.h"
 #include "../type/type.h"
+#include "../vector/vector.h"
 #include "offset.h"
 
 typedef struct {
@@ -24,6 +23,11 @@ typedef struct {
     uint64 Edges;
     char* dataDirectory;
     OffsetQueue* offsets;
+    // used for reading edges
+    int fd;
+    uint32 threads;
+    void* bufferInHeap;
+    pthread_t* threadList;
 } Graph;
 
 typedef enum {
@@ -38,6 +42,8 @@ Graph* NewGraph(const char* dir) {
     int edgeType;
     uint32 vertices, partitions;
     uint64 edges;
+
+    // open meta file
     char* meta = calloc(strlen(dir) + 10, sizeof(char));
     strcpy(meta, dir);
     strcat(meta, "meta");
@@ -47,10 +53,14 @@ Graph* NewGraph(const char* dir) {
         perror("fopen");
         exit(EXIT_FAILURE);
     }
+    free(meta);
+
+    // read meta file
     int n = fscanf(f, "%d %u %llu %u", &edgeType, &vertices, &edges, &partitions);
     assert(n == 4);
     fclose(f);
 
+    // generate instance
     Graph* g = calloc(1, sizeof(Graph));
     g->dataDirectory = calloc(strlen(dir) + 1, sizeof(char));
     strcpy(g->dataDirectory, dir);
@@ -77,20 +87,20 @@ extern inline uint32 graph_GetPartitionID(const Graph* g, uint32 vertexID) {
     return getPartitionID(g->Vertices, g->Partitions, vertexID);
 }
 
-static void getPartitionRange(const Graph* g, uint32 partitionID, uint32* begin, uint32* end) {
-    uint32 splitPartition = g->Vertices % g->Partitions;
-    uint32 partitionSize = g->Vertices / g->Partitions + 1;
-    if (partitionID < splitPartition) {
-        *begin = partitionID * partitionSize;
-        *end = (partitionID + 1) * partitionSize;
-        return;
-    }
-    uint32 splitPoint = splitPartition * partitionSize;
-    *begin = splitPoint + (partitionID - splitPartition) * (partitionSize - 1);
-    *end = splitPoint + (partitionID - splitPartition + 1) * (partitionSize - 1);
-}
+// static void getPartitionRange(const Graph* g, uint32 partitionID, uint32* begin, uint32* end) {
+//     uint32 splitPartition = g->Vertices % g->Partitions;
+//     uint32 partitionSize = g->Vertices / g->Partitions + 1;
+//     if (partitionID < splitPartition) {
+//         *begin = partitionID * partitionSize;
+//         *end = (partitionID + 1) * partitionSize;
+//         return;
+//     }
+//     uint32 splitPoint = splitPartition * partitionSize;
+//     *begin = splitPoint + (partitionID - splitPartition) * (partitionSize - 1);
+//     *end = splitPoint + (partitionID - splitPartition + 1) * (partitionSize - 1);
+// }
 
-static OffsetQueue* graph_getOffset(const Graph* g, Orient orientation) {
+static OffsetQueue* getOffset(const Graph* g, Orient orientation) {
     char* input = calloc(strlen(g->dataDirectory) + 32, sizeof(char));
     strcpy(input, g->dataDirectory);
     switch (orientation) {
@@ -111,6 +121,7 @@ static OffsetQueue* graph_getOffset(const Graph* g, Orient orientation) {
     // read offset file
     int fd = open(input, O_RDONLY);
     assert(fd != -1);
+    free(input);
 
     size_t offsetLen = g->Partitions * g->Partitions + 1;
     int64* offsets = calloc(offsetLen, sizeof(int64));
@@ -163,14 +174,11 @@ static OffsetQueue* graph_getOffset(const Graph* g, Orient orientation) {
     return queue;
 }
 
-void graph_PreProcessForEachUnweightedEdge(Graph* g, Orient orientation) {
-    g->offsets = graph_getOffset(g, orientation);
-    return;
-}
-
-void graph_ForEachUnweightedEdge(const Graph* g, const Orient orientation, const void* channel,
-                                 bool (*scheduler)(const Offset* off, const void* channel),
-                                 void (*fe)(const Edge* e, const void* channel)) {
+extern inline void graph_PreProcessForEachUnweightedEdge(Graph* g, Orient orientation, uint32 threads) {
+    g->offsets = getOffset(g, orientation);
+    g->threads = threads;
+    g->threadList = calloc(threads, sizeof(pthread_t));
+    g->bufferInHeap = calloc(sizeof(Edge), config.IOSIZE * threads);
     char* input = calloc(strlen(g->dataDirectory) + 16, sizeof(char));
     strcpy(input, g->dataDirectory);
     switch (orientation) {
@@ -187,25 +195,65 @@ void graph_ForEachUnweightedEdge(const Graph* g, const Orient orientation, const
             fprintf(stderr, "TODO");
             exit(EXIT_FAILURE);
     }
+
     // read edges
-    int fd = open(input, O_RDONLY);
-    if (fd == -1) {
+    g->fd = open(input, O_RDONLY);
+    // posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL);
+    if (g->fd == -1) {
         perror("open");
         exit(EXIT_FAILURE);
     }
+    free(input);
+    return;
+}
+
+void* forEachGrid(void* args);
+typedef struct {
+    int tid;
+    const Graph* graph;
+    const void* channel;
+    bool (*scheduler)(const Offset* off, const void* channel);
+    void (*fe)(const Edge* e, const void* channel);
+} GridArgs;
+
+extern inline void graph_ForEachUnweightedEdge(const Graph* g, const Orient orientation, const void* channel,
+                                               bool scheduler(const Offset* off, const void* channel),
+                                               void fe(const Edge* e, const void* channel)) {
     offsetQueue_StartRead(g->offsets);
-#pragma omp parallel for schedule(dynamic) num_threads(8)
-    Edge* buffer = calloc(sizeof(Edge), config.IOSIZE);
+    for (int i = 0; i < g->threads; i++) {
+        GridArgs* _channel = calloc(1, sizeof(GridArgs));
+        _channel->tid = i;
+        _channel->graph = g;
+        _channel->channel = channel;
+        _channel->scheduler = scheduler;
+        _channel->fe = fe;
+        pthread_create(g->threadList + i, NULL, forEachGrid, _channel);
+    }
+    for (int i = 0; i < g->threads; i++) {
+        pthread_join(g->threadList[i], NULL);
+    }
+}
+
+void* forEachGrid(void* _channel) {
+    GridArgs* args = _channel;
+    const Graph* g = args->graph;
+
+    Edge* buffer = (g->bufferInHeap);
+    buffer += config.IOSIZE * args->tid;
+    // calloc(sizeof(Edge), config.IOSIZE);
     for (Offset* off = offsetQueue_AtomicRead(g->offsets); off; off = offsetQueue_AtomicRead(g->offsets)) {
-        if (!scheduler(off, channel)) continue;
-        int n = pread(fd, buffer, off->length, off->offset);
+        if (!args->scheduler(off, args->channel)) continue;
+        int n = pread(g->fd, buffer, off->length, off->offset);
         assert(n > 0);
         n = n >> 3;
         for (int i = 0; i < n; i++) {
-            fe(buffer + i, channel);
+            args->fe(buffer + i, args->channel);
         }
     }
-    free(buffer);
-#pragma omp barrier
-    close(fd);
+}
+
+extern inline void graph_PostProcessForEachUnweightedEdge(Graph* g) {
+    free(g->bufferInHeap);
+    free(g->threadList);
+    close(g->fd);
 }
