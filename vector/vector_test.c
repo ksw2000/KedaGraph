@@ -10,15 +10,14 @@ void TestVectorInDiskMode() {
     Vector* vec = NewVector("./test.txt", false, list_len, sizeof(list));
     vector_Open(vec);
 #pragma omp parallel for schedule(dynamic) num_threads(10)
-    int i, j;
-    for (j = 0; j < 1000; j++) {
-        for (i = 0; i < list_len; i++) {
+    for (int j = 0; j < 100000; j++) {
+        for (int i = 0; i < list_len; i++) {
             vector_AtomicAddUint32(vec, i, list[i]);
         }
     }
 #pragma omp barrier
-    for (i = 0; i < list_len; i++) {
-        assert(vector_GetUint32(vec, i) == list[i] * 1000);
+    for (int i = 0; i < list_len; i++) {
+        assert(vector_GetUint32(vec, i) == list[i] * 100000);
     }
     vector_Close(vec);
     printf(" - in disk mode:\n");
@@ -32,15 +31,14 @@ void TestVectorInMemoryMode() {
     Vector* vec = NewVector("", true, list_len, sizeof(list));
     vector_Open(vec);
 #pragma omp parallel for schedule(dynamic) num_threads(10)
-    int i, j;
-    for (j = 0; j < 1000; j++) {
-        for (i = 0; i < list_len; i++) {
+    for (int j = 0; j < 100000; j++) {
+        for (int i = 0; i < list_len; i++) {
             vector_AtomicAddUint32(vec, i, list[i]);
         }
     }
 #pragma omp barrier
-    for (i = 0; i < list_len; i++) {
-        assert(vector_GetUint32(vec, i) == list[i] * 1000);
+    for (int i = 0; i < list_len; i++) {
+        assert(vector_GetUint32(vec, i) == list[i] * 100000);
     }
     vector_Close(vec);
     printf(" - in memory mode:\n");
@@ -48,6 +46,7 @@ void TestVectorInMemoryMode() {
     printf("✅ Test vector_GetUint64() success\n");
 }
 
+// gcc vector_test.c -fopenmp -o vector_test
 int main() {
     TestVectorInDiskMode();
     TestVectorInMemoryMode();
