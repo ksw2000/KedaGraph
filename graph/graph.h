@@ -70,7 +70,7 @@ Graph* NewGraph(const char* dir) {
     return g;
 }
 
-static uint32 getPartitionID(uint32 vertices, uint32 partitions, uint32 vertexID) {
+static inline uint32 getPartitionID(uint32 vertices, uint32 partitions, uint32 vertexID) {
     uint32 partitionSize = vertices / partitions;
     if (vertices % partitions == 0) {
         return vertexID / partitionSize;
@@ -100,7 +100,7 @@ extern inline uint32 graph_GetPartitionID(const Graph* g, uint32 vertexID) {
 //     *end = splitPoint + (partitionID - splitPartition + 1) * (partitionSize - 1);
 // }
 
-static OffsetQueue* getOffset(const Graph* g, Orient orientation) {
+static inline OffsetQueue* getOffset(const Graph* g, Orient orientation) {
     char* input = calloc(strlen(g->dataDirectory) + 32, sizeof(char));
     strcpy(input, g->dataDirectory);
     switch (orientation) {
@@ -174,7 +174,7 @@ static OffsetQueue* getOffset(const Graph* g, Orient orientation) {
     return queue;
 }
 
-extern inline void graph_PreProcessForEachUnweightedEdge(Graph* g, Orient orientation, uint32 threads) {
+extern inline void graph_PreProcessForEachGrid(Graph* g, Orient orientation, uint32 threads) {
     g->offsets = getOffset(g, orientation);
     g->threads = threads;
     g->threadList = calloc(threads, sizeof(pthread_t));
@@ -213,12 +213,17 @@ typedef struct {
     const Graph* graph;
     const void* channel;
     bool (*scheduler)(const Offset* off, const void* channel);
-    void (*fe)(const Edge* e, const void* channel);
+    void (*fg)(const Offset* off, const Edge* edgeList, int edgeListLen, const void* channel);
+    // void (*fe)(const Edge* e, bool* shouldRepeat, const void* channel);
+    // void (*intraPartition)(const Edge* e, bool* shouldRepeat, const void* channel);
 } GridArgs;
 
-extern inline void graph_ForEachUnweightedEdge(const Graph* g, const Orient orientation, const void* channel,
-                                               bool scheduler(const Offset* off, const void* channel),
-                                               void fe(const Edge* e, const void* channel)) {
+extern inline void graph_ForEachGrid(const Graph* g, const Orient orientation, const void* channel,
+                                     bool scheduler(const Offset* off, const void* channel),
+                                     void fg(const Offset* off, const Edge* edgeList, int edgeListLen, const void* channel)
+                                     //    void fe(const Edge* e, bool* shouldRepeat, const void* channel),
+                                     //    void intraPartition(const Edge* e, bool* shouldRepeat, const void* channel)
+) {
     offsetQueue_StartRead(g->offsets);
     for (int i = 0; i < g->threads; i++) {
         GridArgs* _channel = calloc(1, sizeof(GridArgs));
@@ -226,7 +231,9 @@ extern inline void graph_ForEachUnweightedEdge(const Graph* g, const Orient orie
         _channel->graph = g;
         _channel->channel = channel;
         _channel->scheduler = scheduler;
-        _channel->fe = fe;
+        _channel->fg = fg;
+        // _channel->fe = fe;
+        // _channel->intraPartition = intraPartition;
         pthread_create(g->threadList + i, NULL, forEachGrid, _channel);
     }
     for (int i = 0; i < g->threads; i++) {
@@ -240,16 +247,14 @@ void* forEachGrid(void* _channel) {
 
     Edge* buffer = (g->bufferInHeap);
     buffer += config.IOSIZE * args->tid;
-    // calloc(sizeof(Edge), config.IOSIZE);
     for (Offset* off = offsetQueue_AtomicRead(g->offsets); off; off = offsetQueue_AtomicRead(g->offsets)) {
         if (!args->scheduler(off, args->channel)) continue;
         int n = pread(g->fd, buffer, off->length, off->offset);
         assert(n > 0);
         n = n >> 3;
-        for (int i = 0; i < n; i++) {
-            args->fe(buffer + i, args->channel);
-        }
+        args->fg(off, buffer, n, args->channel);
     }
+    return NULL;
 }
 
 extern inline void graph_PostProcessForEachUnweightedEdge(Graph* g) {

@@ -16,8 +16,8 @@ typedef struct {
     Bitmap* activitiesWriter;
 } WCCChannel;
 
-void fe(const Edge* e, const void* channel);
-bool scheduler(const Offset* off, const void* channel);
+inline bool scheduler(const Offset* off, const void* channel);
+inline void fg(const Offset* off, const Edge* edgeList, int edgeListLen, const void* channel);
 
 void TestPropagationBasedWCC() {
     Graph* g = NewGraph(Twitter2010);
@@ -33,7 +33,7 @@ void TestPropagationBasedWCC() {
 
     // initialize
     double start = timer.Now();
-    graph_PreProcessForEachUnweightedEdge(g, DestinationOrient, 8);
+    graph_PreProcessForEachGrid(g, DestinationOrient, 8);
     int activity = g->Vertices;
     int iteration = 0;
     WCCChannel channel = {
@@ -49,44 +49,66 @@ void TestPropagationBasedWCC() {
         iteration++;
         printf("%7d: %d\n", iteration, activity);
         activity = 0;
-        graph_ForEachUnweightedEdge(g, DestinationOrient, &channel, scheduler, fe);
-        
+        graph_ForEachGrid(g, DestinationOrient, &channel, scheduler, fg);
+
         // swap activitiesReader and activitiesWriter
         Bitmap* tmp = channel.activitiesReader;
         channel.activitiesReader = channel.activitiesWriter;
         channel.activitiesWriter = tmp;
         bitmap_ClearAll(channel.activitiesWriter);
     }
+    double took = timer.Since(start);
 
     Bitmap* counter = NewBitmap(g->Vertices);
     for (int i = 0; i < g->Vertices; i++) {
         uint32 j = vector_GetUint32(label, i);
         bitmap_Set(counter, j);
     }
+    vector_Close(label);
+    graph_PostProcessForEachUnweightedEdge(g);
 
     // LiveJournal  397380
     // Twitter2010 6271207
-    printf("bitmap counter wcc: %d took: %fs\n", bitmap_GetSetBits(counter), timer.Since(start));
-
-    vector_Close(label);
-    graph_PostProcessForEachUnweightedEdge(g);
+    printf("bitmap counter wcc: %d took: %fs\n", bitmap_GetSetBits(counter), took);
 }
 
 int main() {
     TestPropagationBasedWCC();
 }
 
-inline void fe(const Edge* e, const void* channel) {
+extern inline void fg(const Offset* off, const Edge* edgeList, int edgeListLen, const void* channel) {
     WCCChannel* ch = (WCCChannel*)channel;
-    uint32 u = vector_GetUint32(ch->label, e->U);
-    uint32 v = vector_GetUint32(ch->label, e->V);
-    if (u < v) {
-        vector_AtomicSetUint32(ch->label, e->V, u);
-        *(ch->activity) = *(ch->activity) + 1;
-        bitmap_Set(ch->activitiesWriter, graph_GetPartitionID(ch->graph, e->V));
+    uint32 u, v;
+    bool repeat = false;
+    for (int i = 0; i < edgeListLen; i++) {
+        u = vector_GetUint32(ch->label, edgeList[i].U);
+        v = vector_GetUint32(ch->label, edgeList[i].V);
+        if (u < v) {
+            vector_AtomicSetUint32(ch->label, edgeList[i].V, u);
+            *(ch->activity) = *(ch->activity) + 1;
+            repeat = true;
+            bitmap_Set(ch->activitiesWriter, graph_GetPartitionID(ch->graph, edgeList[i].V));
+        }
+    }
+
+    if (off->crossAxis == off->mainAxis) {
+        int j = 0;
+        while (repeat && j < 5) {
+            repeat = false;
+            for (int i = 0; i < edgeListLen; i++) {
+                u = vector_GetUint32(ch->label, edgeList[i].U);
+                v = vector_GetUint32(ch->label, edgeList[i].V);
+                if (u < v) {
+                    vector_AtomicSetUint32(ch->label, edgeList[i].V, u);
+                    repeat = true;
+                }
+            }
+            // printf("%d-%d 尚有 %d 條邊未收斂\n", off->crossAxis, off->mainAxis, r);
+            j++;
+        }
     }
 }
 
-inline bool scheduler(const Offset* off, const void* channel) {
-    return bitmap_Get(((WCCChannel*)channel)->activitiesReader, off->crossAxis);
+extern inline bool scheduler(const Offset* off, const void* channel) {
+    return bitmap_Get(((WCCChannel*)channel)->activitiesReader, off->crossAxis) ? true : false;
 }
