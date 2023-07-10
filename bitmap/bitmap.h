@@ -21,9 +21,8 @@ Bitmap* NewBitmap(uint32 length){
     return map;
 }
 
-extern inline bool bitmap_Get(const Bitmap* b, uint32 index) {
-    // return (b.bytes[index>>6] >> (index & 63) & 1) == 1
-    return (b->bytes[index>>6] >> (index & 63)) & ((uint64)1) == 1 ? true : false;
+extern inline uint64 bitmap_Get(const Bitmap* b, uint32 index) {
+    return (b->bytes[index>>6] >> (index & 63)) & ((uint64)1);
 }
 
 extern inline void bitmap_SetAll(const Bitmap* b){
@@ -68,4 +67,3 @@ extern inline int bitmap_GetSetBits(const Bitmap* b){
     }
     return counter;
 }
-

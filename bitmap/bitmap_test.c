@@ -31,7 +31,7 @@ int main(){
         bitmap_Set(bp, set[i]);
     }
     for(i = 0; i < size; i++){
-        assert(bitmap_Get(bp, i) == inList(set, set_len, i));
+        assert(!(bitmap_Get(bp, i) ^ inList(set, set_len, i)));
     }
 
     assert(bitmap_GetSetBits(bp) == set_len);
