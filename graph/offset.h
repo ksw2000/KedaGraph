@@ -9,6 +9,11 @@ typedef struct offset {
     int crossAxis;
     int mainAxis;
     int offsetID;
+    // used for processing compressed data
+    uint64 decodingOffset;
+    uint32 decodingBaseU;
+    uint32 decodingBaseV;
+    uint64 decodingNext;
 } Offset;
 
 typedef struct {
