@@ -17,15 +17,15 @@ typedef struct {
 } WCCChannel;
 
 inline bool scheduler(const Offset* off, const void* channel);
-inline void fg(const Offset* off, const Edge* edgeList, int edgeListLen, const void* channel);
+inline void fg(const Offset* off, const void* rawEdgeList, int edgeListLen, const void* channel);
 
 void TestPropagationBasedWCC() {
-    Graph* g = NewGraph(Twitter2010);
-    char* graphDir = calloc(strlen(Twitter2010) + 32, sizeof(char));
-    strcat(graphDir, "label.cgraph");
+    Graph* g = NewGraph(LiveJournal);
+    char* labelDir = calloc(strlen(LiveJournal) + 32, sizeof(char));
+    strcat(labelDir, "label.cgraph");
 
     // label
-    Vector* label = NewVector(graphDir, true, g->Vertices, 4);
+    Vector* label = NewVector(labelDir, true, g->Vertices, 4);
     vector_Open(label);
     for (int i = 0; i < g->Vertices; i++) {
         vector_AtomicSetUint32(label, i, i);
@@ -65,7 +65,7 @@ void TestPropagationBasedWCC() {
         bitmap_Set(counter, j);
     }
     vector_Close(label);
-    graph_PostProcessForEachUnweightedEdge(g);
+    graph_PostProcessForEachGrid(g);
 
     // LiveJournal  397380
     // Twitter2010 6271207
@@ -76,7 +76,8 @@ int main() {
     TestPropagationBasedWCC();
 }
 
-extern inline void fg(const Offset* off, const Edge* edgeList, int edgeListLen, const void* channel) {
+extern inline void fg(const Offset* off, const void* rawEdgeList, int edgeListLen, const void* channel) {
+    const Edge* edgeList = (Edge*)rawEdgeList;
     WCCChannel* ch = (WCCChannel*)channel;
     uint32 u, v;
     bool repeat = false;
