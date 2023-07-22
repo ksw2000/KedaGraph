@@ -35,7 +35,7 @@ typedef struct {
     void* bufferInHeap;
     pthread_t* threadList;
     // used for reading compressed edges
-    char* offsetFilename;
+    char* baseFilename;
 } Graph;
 
 typedef enum {
@@ -117,7 +117,7 @@ extern inline uint32 graph_GetPartitionID(const Graph* g, uint32 vertexID) {
     return util_GetPartitionID(g->Vertices, g->Partitions, vertexID);
 }
 
-void binarySearchInOffset(uint64 start, uint64 end, uint64 target, const char* dataDir, Orient orientation, uint32* baseU, uint32* baseV, uint64* offset, uint64* next);
+void searchBaseStart(uint64 start, uint64 end, uint64 target, const char* dataDir, Orient orientation, uint32* baseU, uint32* baseV, uint64* baseValidStartAt, uint64* baseValidUntil);
 
 static inline OffsetQueue* getOffset(const Graph* g, Orient orientation) {
     char* input = calloc(strlen(g->dataDirectory) + 32, sizeof(char));
@@ -131,11 +131,11 @@ static inline OffsetQueue* getOffset(const Graph* g, Orient orientation) {
             strcat(input, "row_offset");
             break;
         case CompressedDestinationOrient:
-            strcat(input, "col-offset-offset-compressed");
+            strcat(input, "col-offset-compressed");
             compressed = true;
             break;
         case CompressedSourceOrient:
-            strcat(input, "row-offset-offset-compressed");
+            strcat(input, "row-offset-compressed");
             compressed = true;
             break;
         default:
@@ -183,10 +183,10 @@ static inline OffsetQueue* getOffset(const Graph* g, Orient orientation) {
                 off->crossAxis = j;
                 off->offsetID = k;
                 if (compressed) {
-                    binarySearchInOffset(offsets[((i * g->Partitions + j) << 1) + 1],
+                    searchBaseStart(offsets[((i * g->Partitions + j) << 1) + 1],
                                          offsets[((i * g->Partitions + j) << 1) + 3],
                                          offsetAccumulator, g->dataDirectory, orientation,
-                                         &(off->decodingBaseU), &(off->decodingBaseV), &(off->decodingOffset), &(off->decodingNext));
+                                         &(off->decodingBaseU), &(off->decodingBaseV), &(off->decodingBaseStartAt), &(off->decodingBaseValidUntil));
                 }
                 // printf("s1 %d %d %ld %ld\n", i, j, off->offset, off->length);
                 offsetQueue_Enqueue(queue, off);
@@ -204,10 +204,10 @@ static inline OffsetQueue* getOffset(const Graph* g, Orient orientation) {
                 off->offsetID = k;
                 // printf("s2 %d %d %ld %ld\n", i, j, off->offset, off->length);
                 if (compressed) {
-                    binarySearchInOffset(offsets[((i * g->Partitions + j) << 1) + 1],
+                    searchBaseStart(offsets[((i * g->Partitions + j) << 1) + 1],
                                          offsets[((i * g->Partitions + j) << 1) + 3],
                                          offsetAccumulator, g->dataDirectory, orientation,
-                                         &(off->decodingBaseU), &(off->decodingBaseV), &(off->decodingOffset), &(off->decodingNext));
+                                         &(off->decodingBaseU), &(off->decodingBaseV), &(off->decodingBaseStartAt), &(off->decodingBaseValidUntil));
                 }
                 offsetQueue_Enqueue(queue, off);
                 offsetAccumulator += off->length;
@@ -239,15 +239,15 @@ extern inline void graph_PreProcessForEachGrid(Graph* g, Orient orientation, uin
             break;
         case CompressedDestinationOrient:
             strcat(input, "col-compressed");
-            g->offsetFilename = calloc(strlen(g->dataDirectory) + 32, sizeof(char));
-            strcpy(g->offsetFilename, g->dataDirectory);
-            strcat(g->offsetFilename, "col-offset-compressed");
+            g->baseFilename = calloc(strlen(g->dataDirectory) + 32, sizeof(char));
+            strcpy(g->baseFilename, g->dataDirectory);
+            strcat(g->baseFilename, "col-base-compressed");
             break;
         case CompressedSourceOrient:
             strcat(input, "row-compressed");
-            g->offsetFilename = calloc(strlen(g->dataDirectory) + 32, sizeof(char));
-            strcpy(g->offsetFilename, g->dataDirectory);
-            strcat(g->offsetFilename, "row-offset-compressed");
+            g->baseFilename = calloc(strlen(g->dataDirectory) + 32, sizeof(char));
+            strcpy(g->baseFilename, g->dataDirectory);
+            strcat(g->baseFilename, "row-base-compressed");
             break;
         default:
             fprintf(stderr, "TODO");
@@ -335,16 +335,16 @@ extern inline void graph_PostProcessForEachGrid(Graph* g) {
     close(g->fd);
 }
 
-void binarySearchInOffset(uint64 start, uint64 end, uint64 target, const char* dataDir, Orient orientation, uint32* baseU, uint32* baseV, uint64* offset, uint64* next) {
-    // 太難寫了先寫個 sequential 版的
-    // 在 start 和 end 中尋找 <= target 者的 offset
-    // 如果該 offset 為 baseU 那麼再往前找到 baseV，反之亦然
+// TODO
+// This is now search sequentially without binary search
+void searchBaseStart(uint64 start, uint64 end, uint64 target, const char* dataDir, Orient orientation, uint32* baseU, uint32* baseV, uint64* baseValidStartAt, uint64* baseValidUntil) {
+    // 在 start 和 end 中尋找 <= target 者的 offset 將其設為 baseValidStartAt
     char* offsetFileName = calloc(strlen(dataDir) + 32, sizeof(char));
     strcpy(offsetFileName, dataDir);
     if (orientation == CompressedDestinationOrient) {
-        strcat(offsetFileName, "col-offset-compressed");
+        strcat(offsetFileName, "col-base-compressed");
     } else if (orientation == CompressedSourceOrient) {
-        strcat(offsetFileName, "row-offset-compressed");
+        strcat(offsetFileName, "row-base-compressed");
     } else {
         assert(false);
     }
@@ -359,9 +359,11 @@ void binarySearchInOffset(uint64 start, uint64 end, uint64 target, const char* d
     uint64 current = start;
 
     for (int n = fread(&buffer, 8, 1, f); n > 0; n = fread(&buffer, 8, 1, f)) {
-        uint64 uvOffset = (buffer & 0x7FFFFFFFFFFF0000UL) >> 16;
+        // uint64 uvOffset = (buffer & 0x7FFFFFFFFFFF0000UL) >> 16; 
+        // uvOffset << 2
+        uint64 uvOffset = (buffer & 0x7FFFFFFFFFFF0000UL) >> 14;
         if (uvOffset > target) {
-            *next = uvOffset;
+            *baseValidUntil = uvOffset;
             break;
         }
         if (buffer & 0x8000000000000000UL) {
@@ -375,16 +377,16 @@ void binarySearchInOffset(uint64 start, uint64 end, uint64 target, const char* d
     }
 
     // 存在一種可能當 offset 讀到底時，還是沒有觸擊到 target
-    // 此時將 next 設為無限大
-    if(*next <= target){
-        *next = 0xFFFFFFFFFFFFFFFF;
+    // 此時將 baseValidUntil 設為無限大
+    if(*baseValidUntil <= target){
+        *baseValidUntil = 0xFFFFFFFFFFFFFFFFUL;
     }
 
     fclose(f);
-    // printf("start:%llu end:%llu target:%llu next:%llu\n", start, end, target, *next);
+    // printf("start:%llu end:%llu target:%llu baseValidUntil:%llu\n", start, end, target, *baseValidUntil);
     // printf("lastUChanged:%llu lastVChanged:%llu\n", lastUChanged, lastVChanged);
     // printf("------------------------------\n");
     assert(lastUChanged <= end);
     assert(lastVChanged <= end);
-    *offset = lastUChanged < lastVChanged ? lastUChanged : lastVChanged;
+    *baseValidStartAt = lastUChanged < lastVChanged ? lastUChanged : lastVChanged;
 }

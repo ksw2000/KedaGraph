@@ -14,21 +14,22 @@ void mergeCompressedUsingXOR(const char* folder /*end with slash*/, uint32 parti
     char* rowFilename = calloc(strlen(folder) + 64, sizeof(char));
     char* colFilename = calloc(strlen(folder) + 64, sizeof(char));
     char* rowBaseFilename = calloc(strlen(folder) + 64, sizeof(char));
-    char* rowOffsetOffsetFilename = calloc(strlen(folder) + 64, sizeof(char));
+    char* rowOffsetFilename = calloc(strlen(folder) + 64, sizeof(char));
     char* colBaseFilename = calloc(strlen(folder) + 64, sizeof(char));
-    char* colOffsetOffsetFilename = calloc(strlen(folder) + 64, sizeof(char));
+    char* colOffsetFilename = calloc(strlen(folder) + 64, sizeof(char));
     sprintf(rowFilename, "%srow-compressed", folder);
-    sprintf(rowBaseFilename, "%srow-offset-compressed", folder);
-    sprintf(rowOffsetOffsetFilename, "%srow-offset-offset-compressed", folder);
+    sprintf(rowBaseFilename, "%srow-base-compressed", folder);
+    sprintf(rowOffsetFilename, "%srow-offset-compressed", folder);
     sprintf(colFilename, "%scol-compressed", folder);
-    sprintf(colBaseFilename, "%scol-offset-compressed", folder);
-    sprintf(colOffsetOffsetFilename, "%scol-offset-offset-compressed", folder);
+    sprintf(colBaseFilename, "%scol-base-compressed", folder);
+    sprintf(colOffsetFilename, "%scol-offset-compressed", folder);
 
     // rowFile, colFile
     // [2bytes source vertices] [2bytes destination vertices]
 
     // rowBaseFile, colBaseFile
-    // (first bit used to determine U or V) [6bytes offset] [2bytes baseU or baseV]
+    // (first bit used to determine U or V) [6bytes compressedOffset] [2bytes baseU or baseV]
+    // compressedOffset <- offset/4
 
     // rowOffsetOffsetFile, colOffsetOffsetFile
     // [8bytes point to the block position in the rowFile/ColFile]
@@ -46,10 +47,10 @@ void mergeCompressedUsingXOR(const char* folder /*end with slash*/, uint32 parti
     FILE* colBaseFile = fopen(colBaseFilename, "wb");
     assert(colBaseFile);
 
-    FILE* rowOffsetOffsetFile = fopen(rowOffsetOffsetFilename, "wb");
+    FILE* rowOffsetOffsetFile = fopen(rowOffsetFilename, "wb");
     assert(rowOffsetOffsetFile);
 
-    FILE* colOffsetOffsetFile = fopen(colOffsetOffsetFilename, "wb");
+    FILE* colOffsetOffsetFile = fopen(colOffsetFilename, "wb");
     assert(colOffsetOffsetFile);
 
     uint32 baseU = 0;
@@ -68,9 +69,9 @@ void mergeCompressedUsingXOR(const char* folder /*end with slash*/, uint32 parti
             fwrite(&rowAcc, 8, 1, rowOffsetOffsetFile);
             fwrite(&rowBaseAcc, 8, 1, rowOffsetOffsetFile);
             // (2) write current baseU and BaseV to the file
-            baseBuffer = (rowAcc << 16) | (uint64)(baseU >> 16);
+            baseBuffer = (rowAcc << 14) | (uint64)(baseU >> 16);
             fwrite(&baseBuffer, 8, 1, rowBaseFile);
-            baseBuffer = ((rowAcc << 16) | (uint64)(baseV >> 16)) | 0x8000000000000000ul;
+            baseBuffer = (rowAcc << 14) | (uint64)(baseV >> 16) | 0x8000000000000000ul;
             fwrite(&baseBuffer, 8, 1, rowBaseFile);
             rowBaseAcc += 16;
 
@@ -90,16 +91,18 @@ void mergeCompressedUsingXOR(const char* folder /*end with slash*/, uint32 parti
                 if ((u ^ baseU) & 0xFFFF0000) {
                     baseU = u & 0xFFFF0000;
                     // __ __ __ __ __ __ __ __
-                    // ^^^^^^^^^^^^^^^^^             acc          (6bytes)
-                    //                   ^^^^^       baseU, baseV (2bytes)
-                    baseBuffer = (rowAcc << 16) | (uint64)(baseU >> 16);
+                    // ^                             U,V flag      (1bits)
+                    //  ^^^^^^^^^^^^^^^^             compressedAcc (6bytes - 1bits)
+                    //                   ^^^^^       baseU, baseV  (2bytes)
+                    // `rowAcc >> 2 << 16`
+                    baseBuffer = (rowAcc << 14) | (uint64)(baseU >> 16);
                     fwrite(&baseBuffer, 8, 1, rowBaseFile);
                     rowBaseAcc += 8;
                 }
 
                 if ((v ^ baseV) & 0xFFFF0000) {
                     baseV = v & 0xFFFF0000;
-                    baseBuffer = (rowAcc << 16) | (uint64)(baseV >> 16) | 0x8000000000000000ul;
+                    baseBuffer = (rowAcc << 14) | (uint64)(baseV >> 16) | 0x8000000000000000ul;
                     fwrite(&baseBuffer, 8, 1, rowBaseFile);
                     rowBaseAcc += 8;
                 }
@@ -134,9 +137,9 @@ void mergeCompressedUsingXOR(const char* folder /*end with slash*/, uint32 parti
             fwrite(&colAcc, 8, 1, colOffsetOffsetFile);
             fwrite(&colBaseAcc, 8, 1, colOffsetOffsetFile);
             // (2) write current baseU and BaseV to the file
-            baseBuffer = (colAcc << 16) | (uint64)(baseU >> 16);
+            baseBuffer = (colAcc << 14) | (uint64)(baseU >> 16);
             fwrite(&baseBuffer, 8, 1, colBaseFile);
-            baseBuffer = (colAcc << 16) | (uint64)(baseV >> 16) | 0x8000000000000000ul;
+            baseBuffer = (colAcc << 14) | (uint64)(baseV >> 16) | 0x8000000000000000ul;
             fwrite(&baseBuffer, 8, 1, colBaseFile);
             colBaseAcc += 16;
 
@@ -151,22 +154,16 @@ void mergeCompressedUsingXOR(const char* folder /*end with slash*/, uint32 parti
                 uint32 u = readEdgeBuffer[0];
                 uint32 v = readEdgeBuffer[1];
 
-                // offset [1bit (u or v) 47bits (6bytes)] baseV [2bytes] (8bytes)
-                //         ^ 0 for u, 1 for v
-
                 if ((u ^ baseU) & 0xFFFF0000) {
                     baseU = u & 0xFFFF0000;
-                    // __ __ __ __ __ __ __ __
-                    // ^^^^^^^^^^^^^^^^^             acc          (6bytes)
-                    //                   ^^^^^       baseU, baseV (2bytes)
-                    baseBuffer = (colAcc << 16) | (baseU >> 16);
+                    baseBuffer = (colAcc << 14) | (baseU >> 16);
                     fwrite(&baseBuffer, 8, 1, colBaseFile);
                     colBaseAcc += 8;
                 }
 
                 if ((v ^ baseV) & 0xFFFF0000) {
                     baseV = v & 0xFFFF0000;
-                    baseBuffer = (colAcc << 16) | (baseV >> 16) | 0x8000000000000000ul;
+                    baseBuffer = (colAcc << 14) | (baseV >> 16) | 0x8000000000000000ul;
                     fwrite(&baseBuffer, 8, 1, colBaseFile);
                     colBaseAcc += 8;
                 }
@@ -175,9 +172,9 @@ void mergeCompressedUsingXOR(const char* folder /*end with slash*/, uint32 parti
                 if (splitAgain == 0) {
                     // printf("line182\n");
                     // write current baseU and BaseV to the file
-                    baseBuffer = (colAcc << 16) | (uint64)(baseU >> 16);
+                    baseBuffer = (colAcc << 14) | (uint64)(baseU >> 16);
                     fwrite(&baseBuffer, 8, 1, colBaseFile);
-                    baseBuffer = (colAcc << 16) | (uint64)(baseV >> 16) | 0x8000000000000000ul;
+                    baseBuffer = (colAcc << 14) | (uint64)(baseV >> 16) | 0x8000000000000000ul;
                     fwrite(&baseBuffer, 8, 1, colBaseFile);
                     colBaseAcc += 16;
                     splitAgain = config.IOSIZE;
@@ -203,17 +200,6 @@ void mergeCompressedUsingXOR(const char* folder /*end with slash*/, uint32 parti
     printf("rowAcc:       %13llu bytes\n", rowAcc);
     printf("rowBaseAcc:   %13llu bytes\n", rowBaseAcc);
     printf("total:        %13llu bytes\n", rowAcc + rowBaseAcc);
-    // LiveJournal
-    // rowAcc:           275975092 bytes
-    // rowBaseAcc:     199107368 bytes
-    // total:            475082460 bytes
-
-    // LiveJournal    475,082,460 (compressed)
-    //                551,950,184 (original)
-    //                        86%
-    // twitter      8,583,637,576 (compressed)
-    //             11,746,921,456 (original)
-    //                        73%
 }
 
 int main(int argc, char** argv) {
