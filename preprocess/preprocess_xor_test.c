@@ -8,7 +8,6 @@
 
 #include "../config/config.h"
 #include "../type/type.h"
-#include "../util/util.h"
 
 const char* LiveJournal = "/home/inhpc/Documents/data/LiveJournal/";
 typedef struct {
@@ -49,9 +48,9 @@ void TestIsDecodedFileEqualToOriginalFile(FILE* groundTruth, FILE* decodeFile) {
 int main() {
     FILE* read = fopen("/home/inhpc/Documents/data/LiveJournal/col-compressed", "rb");
     assert(read);
-    FILE* readOffsets = fopen("/home/inhpc/Documents/data/LiveJournal/col-offset-compressed", "rb");
+    FILE* readOffsets = fopen("/home/inhpc/Documents/data/LiveJournal/col-base-compressed", "rb");
     assert(readOffsets);
-    FILE* decodeFile = fopen("/home/inhpc/Documents/data/LiveJournal/col-offset-compressed-decoded", "wb+");
+    FILE* decodeFile = fopen("/home/inhpc/Documents/data/LiveJournal/col-compressed-decoded", "wb+");
     assert(decodeFile);
     FILE* groundTruth = fopen("/home/inhpc/Documents/data/LiveJournal/column", "rb");
     assert(groundTruth);

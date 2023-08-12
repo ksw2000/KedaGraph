@@ -9,7 +9,7 @@
 #include "../config/config.h"
 #include "../type/type.h"
 
-void mergeCompressedUsingXOR(const char* folder /*end with slash*/, uint32 partitions) {
+void mergeByCompressedXOR(const char* folder /*end with slash*/, uint32 partitions) {
     char* readFilename = calloc(strlen(folder) + 64, sizeof(char));
     char* rowFilename = calloc(strlen(folder) + 64, sizeof(char));
     char* colFilename = calloc(strlen(folder) + 64, sizeof(char));
@@ -235,12 +235,12 @@ int main(int argc, char** argv) {
     printf("partitions:       %u\n", partitions);
     printf("edge weight unit: %ld\n", edgeWeightUnit);
 
-    mergeCompressedUsingXOR(input, partitions);
+    mergeByCompressedXOR(input, partitions);
     return 0;
 }
 
-// sudo ./preprocess2 -i /home/inhpc/Documents/data/LiveJournal/ -v 4847571 -p 4
-// sudo ./preprocess2 -i /home/inhpc/Documents/data/Twitter2010/ -v 41652230 -p 32
+// sudo ./preprocess_xor -i /home/inhpc/Documents/data/LiveJournal/ -v 4847571 -p 4
+// sudo ./preprocess_xor -i /home/inhpc/Documents/data/Twitter2010/ -v 41652230 -p 32
 
 /*
     input:            /home/inhpc/Documents/data/LiveJournal/

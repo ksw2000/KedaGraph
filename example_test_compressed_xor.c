@@ -20,8 +20,8 @@ inline bool scheduler(const Offset* off, const void* channel);
 inline void fg(const Offset* off, const void* rawEdgeList, int edgeListLen, const void* channel);
 
 void TestPropagationBasedWCC() {
-    Graph* g = NewGraph(LiveJournal);
-    char* labelDir = calloc(strlen(LiveJournal) + 32, sizeof(char));
+    Graph* g = NewGraph(Twitter2010, Compress_Xor);
+    char* labelDir = calloc(strlen(Twitter2010) + 32, sizeof(char));
     strcat(labelDir, "label.compressed.cgraph");
 
     // label
@@ -33,7 +33,7 @@ void TestPropagationBasedWCC() {
 
     // initialize
     double start = timer.Now();
-    graph_PreProcessForEachGrid(g, CompressedDestinationOrient, 8);
+    graph_PreProcessForEachGrid(g, DestinationOrient, 8);
     // return;
     int activity = g->Vertices;
     int iteration = 0;
@@ -50,7 +50,7 @@ void TestPropagationBasedWCC() {
         iteration++;
         printf("%7d: %d\n", iteration, activity);
         activity = 0;
-        graph_ForEachGrid(g, CompressedDestinationOrient, &channel, scheduler, fg);
+        graph_ForEachGrid(g, DestinationOrient, &channel, scheduler, fg);
 
         // swap activitiesReader and activitiesWriter
         Bitmap* tmp = channel.activitiesReader;
@@ -76,6 +76,11 @@ void TestPropagationBasedWCC() {
 int main() {
     TestPropagationBasedWCC();
 }
+
+typedef struct {
+    uint16 U;
+    uint16 V;
+} CompressedEdge;
 
 extern inline void fg(const Offset* off, const void* rawEdgeList, int edgeListLen, const void* channel) {
     CompressedEdge* edgeList = (CompressedEdge*)rawEdgeList;
