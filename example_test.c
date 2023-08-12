@@ -20,7 +20,7 @@ inline bool scheduler(const Offset* off, const void* channel);
 inline void fg(const Offset* off, const void* rawEdgeList, int edgeListLen, const void* channel);
 
 void TestPropagationBasedWCC() {
-    Graph* g = NewGraph(LiveJournal);
+    Graph* g = NewGraph(LiveJournal, Compress_None);
     char* labelDir = calloc(strlen(LiveJournal) + 32, sizeof(char));
     strcat(labelDir, "label.cgraph");
 
