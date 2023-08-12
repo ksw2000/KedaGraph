@@ -75,19 +75,22 @@ void TestIsDecodedFileEqualToOriginalFile(FILE* groundTruth, FILE* decodeFile) {
 }
 
 int main() {
-    FILE* readRow = fopen("/home/inhpc/Documents/data/LiveJournal/row-compressed-uv", "rb");
+    FILE* readRow = fopen("/home/inhpc/Documents/data/LiveJournal/col-compressed-varlen", "rb");
     assert(readRow);
-    FILE* readRowOffset = fopen("/home/inhpc/Documents/data/LiveJournal/row-offset-uv", "rb");
+    FILE* readRowOffset = fopen("/home/inhpc/Documents/data/LiveJournal/col-offset-varlen", "rb");
     assert(readRowOffset);
-    FILE* writeRow = fopen("/home/inhpc/Documents/data/LiveJournal/row-varlenint-decode", "wb");
+    FILE* writeRow = fopen("/home/inhpc/Documents/data/LiveJournal/col-varlenint-decode", "wb");
     assert(writeRow);
 
     // initialize
     uint64 offset;
+    uint64 unusedInfo;
     uint32 startU, startV;
 
-    // [8-byte offset] [4-byte startU] [4-byte startV]
-    int n = fread(&offset, 8, 1, readRowOffset);
+    // [4-byte row] [4-byte col] [8-byte offset] [4-byte startU] [4-byte startV]
+    int n = fread(&unusedInfo, 8, 1, readRowOffset);
+    assert(n);
+    n = fread(&offset, 8, 1, readRowOffset);
     assert(n);
     n = fread(&startU, 4, 1, readRowOffset);
     assert(n);
@@ -102,13 +105,14 @@ int main() {
 
     uint64 debugCounter = 0;
     uint8 buffer[16];
-    while (fread(&nextOffset, 8, 1, readRowOffset) > 0) {
+    while (fread(&unusedInfo, 8, 1, readRowOffset) > 0) {
+        fread(&nextOffset, 8, 1, readRowOffset);
         fread(&nextU, 4, 1, readRowOffset);
         fread(&nextV, 4, 1, readRowOffset);
 
-        fwrite(&startU, 4, 1, writeRow);
-        fwrite(&startV, 4, 1, writeRow);
-        debugCounter += 8;
+        // fwrite(&startU, 4, 1, writeRow);
+        // fwrite(&startV, 4, 1, writeRow);
+        // debugCounter += 8;
 
         printf("offset: %llu nextoffset: %llu\n", offset, nextOffset);
         for (uint64 i = offset; i < nextOffset;) {
@@ -131,14 +135,16 @@ int main() {
 
     printf("counter: %llu bytes", debugCounter);
 
+    // LiveJournal: 551950184
+
     fclose(readRow);
     fclose(readRowOffset);
     fclose(writeRow);
 
 test:
-    FILE* groundTruth = fopen("/home/inhpc/Documents/data/LiveJournal/row", "rb");
+    FILE* groundTruth = fopen("/home/inhpc/Documents/data/LiveJournal/column", "rb");
     assert(groundTruth);
-    FILE* decodedRow = fopen("/home/inhpc/Documents/data/LiveJournal/row-varlenint-decode", "rb");
+    FILE* decodedRow = fopen("/home/inhpc/Documents/data/LiveJournal/col-varlenint-decode", "rb");
     assert(decodedRow);
 
     TestIsDecodedFileEqualToOriginalFile(groundTruth, decodedRow);
