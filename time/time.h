@@ -1,21 +1,13 @@
 #pragma once
 #include <stdio.h>
-#include <sys/time.h>
+#include <time.h>
 
 extern inline double time_Now() {
-    struct timeval tv;
-    gettimeofday(&tv, NULL);
-    return tv.tv_sec + (tv.tv_usec / 1e6);
+    struct timespec tv;
+    clock_gettime(CLOCK_REALTIME, &tv);
+    return (double)tv.tv_sec + (double)tv.tv_nsec / 1e9;
 }
 
 extern inline double time_Since(double from) {
     return time_Now() - from;
 }
-
-const struct {
-    double (*Now)();
-    double (*Since)(double from);
-} timer = {
-    .Now = time_Now,
-    .Since = time_Since,
-};
