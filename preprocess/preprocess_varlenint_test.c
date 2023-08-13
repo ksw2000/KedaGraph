@@ -1,13 +1,14 @@
 #include <assert.h>
 #include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
 
 #include "../config/config.h"
-#include "../type/type.h"
 
-int decodeX(uint8* encoded, int32* decodedU, int32* decodedV) {
+int decodeX(uint8_t* encoded, int32_t* decodedU, int32_t* decodedV) {
     int i = 0;
     // decode U
-    uint32 tmp = 0;
+    uint32_t tmp = 0;
     for (; i < 16 && ((encoded[i] >> 7) & 1) == 0; i++) {
         tmp = tmp | ((encoded[i] & 0x7F) << (7 * i));
     }
@@ -37,7 +38,7 @@ int decodeX(uint8* encoded, int32* decodedU, int32* decodedV) {
 void showHeadOfOriginalFile() {
     FILE* original = fopen("/home/inhpc/Documents/data/LiveJournal/row", "rb");
     assert(original);
-    uint32 u, v = 52891;
+    uint32_t u, v = 52891;
     for (int i = 0; v >= 52890; i++) {
         fread(&u, 4, 1, original);
         fread(&v, 4, 1, original);
@@ -46,8 +47,8 @@ void showHeadOfOriginalFile() {
 }
 
 typedef struct {
-    uint32 U;
-    uint32 V;
+    uint32_t U;
+    uint32_t V;
 } Edge;
 
 void TestIsDecodedFileEqualToOriginalFile(FILE* groundTruth, FILE* decodeFile) {
@@ -83,9 +84,9 @@ int main() {
     assert(writeRow);
 
     // initialize
-    uint64 offset;
-    uint64 unusedInfo;
-    uint32 startU, startV;
+    uint64_t offset;
+    uint64_t unusedInfo;
+    uint32_t startU, startV;
 
     // [4-byte row] [4-byte col] [8-byte offset] [4-byte startU] [4-byte startV]
     int n = fread(&unusedInfo, 8, 1, readRowOffset);
@@ -98,13 +99,13 @@ int main() {
     assert(n);
 
     // read
-    uint64 nextOffset;
-    uint32 nextU, nextV;
-    int32 decodedDeltaU, decodedDeltaV;
-    uint32 decodedU, decodedV;
+    uint64_t nextOffset;
+    uint32_t nextU, nextV;
+    int32_t decodedDeltaU, decodedDeltaV;
+    uint32_t decodedU, decodedV;
 
-    uint64 debugCounter = 0;
-    uint8 buffer[16];
+    uint64_t debugCounter = 0;
+    uint8_t buffer[16];
     while (fread(&unusedInfo, 8, 1, readRowOffset) > 0) {
         fread(&nextOffset, 8, 1, readRowOffset);
         fread(&nextU, 4, 1, readRowOffset);
@@ -115,7 +116,7 @@ int main() {
         // debugCounter += 8;
 
         printf("offset: %llu nextoffset: %llu\n", offset, nextOffset);
-        for (uint64 i = offset; i < nextOffset;) {
+        for (uint64_t i = offset; i < nextOffset;) {
             int n = fread(buffer, 1, 16, readRow);
             int m = decodeX(buffer, &decodedDeltaU, &decodedDeltaV);
 

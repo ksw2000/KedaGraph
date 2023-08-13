@@ -3,13 +3,14 @@
 #include <getopt.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
+#include <stdbool.h>
 #include <string.h>
 #include <unistd.h>  // read() write() pread()
 
 #include "../config/config.h"
-#include "../type/type.h"
 
-void mergeByCompressedXOR(const char* folder /*end with slash*/, uint32 partitions) {
+void mergeByCompressedXOR(const char* folder /*end with slash*/, uint32_t partitions) {
     char* readFilename = calloc(strlen(folder) + 64, sizeof(char));
     char* rowFilename = calloc(strlen(folder) + 64, sizeof(char));
     char* colFilename = calloc(strlen(folder) + 64, sizeof(char));
@@ -53,25 +54,25 @@ void mergeByCompressedXOR(const char* folder /*end with slash*/, uint32 partitio
     FILE* colOffsetOffsetFile = fopen(colOffsetFilename, "wb");
     assert(colOffsetOffsetFile);
 
-    uint32 baseU = 0;
-    uint32 baseV = 0;
-    uint64 rowAcc = 0;
-    uint64 rowBaseAcc = 0;
+    uint32_t baseU = 0;
+    uint32_t baseV = 0;
+    uint64_t rowAcc = 0;
+    uint64_t rowBaseAcc = 0;
 
-    uint32 readEdgeBuffer[2];
-    uint64 baseBuffer;
+    uint32_t readEdgeBuffer[2];
+    uint64_t baseBuffer;
 
     // for source orientation
-    for (uint32 i = 0; i < partitions; i++) {
-        for (uint32 j = 0; j < partitions; j++) {
+    for (uint32_t i = 0; i < partitions; i++) {
+        for (uint32_t j = 0; j < partitions; j++) {
             // before reading edges
             // (1) write rowAcc, rowBaseAcc to the offsetOffsetFile
             fwrite(&rowAcc, 8, 1, rowOffsetOffsetFile);
             fwrite(&rowBaseAcc, 8, 1, rowOffsetOffsetFile);
             // (2) write current baseU and BaseV to the file
-            baseBuffer = (rowAcc << 14) | (uint64)(baseU >> 16);
+            baseBuffer = (rowAcc << 14) | (uint64_t)(baseU >> 16);
             fwrite(&baseBuffer, 8, 1, rowBaseFile);
-            baseBuffer = (rowAcc << 14) | (uint64)(baseV >> 16) | 0x8000000000000000ul;
+            baseBuffer = (rowAcc << 14) | (uint64_t)(baseV >> 16) | 0x8000000000000000ul;
             fwrite(&baseBuffer, 8, 1, rowBaseFile);
             rowBaseAcc += 16;
 
@@ -82,8 +83,8 @@ void mergeByCompressedXOR(const char* folder /*end with slash*/, uint32 partitio
 
             // read edge by edge
             for (int n = fread(readEdgeBuffer, 8, 1, blockReader); n > 0; n = fread(readEdgeBuffer, 8, 1, blockReader)) {
-                uint32 u = readEdgeBuffer[0];
-                uint32 v = readEdgeBuffer[1];
+                uint32_t u = readEdgeBuffer[0];
+                uint32_t v = readEdgeBuffer[1];
 
                 // offset [1bit (u or v) 47bits (6bytes)] baseV [2bytes] (8bytes)
                 //         ^ 0 for u, 1 for v
@@ -95,20 +96,20 @@ void mergeByCompressedXOR(const char* folder /*end with slash*/, uint32 partitio
                     //  ^^^^^^^^^^^^^^^^             compressedAcc (6bytes - 1bits)
                     //                   ^^^^^       baseU, baseV  (2bytes)
                     // `rowAcc >> 2 << 16`
-                    baseBuffer = (rowAcc << 14) | (uint64)(baseU >> 16);
+                    baseBuffer = (rowAcc << 14) | (uint64_t)(baseU >> 16);
                     fwrite(&baseBuffer, 8, 1, rowBaseFile);
                     rowBaseAcc += 8;
                 }
 
                 if ((v ^ baseV) & 0xFFFF0000) {
                     baseV = v & 0xFFFF0000;
-                    baseBuffer = (rowAcc << 14) | (uint64)(baseV >> 16) | 0x8000000000000000ul;
+                    baseBuffer = (rowAcc << 14) | (uint64_t)(baseV >> 16) | 0x8000000000000000ul;
                     fwrite(&baseBuffer, 8, 1, rowBaseFile);
                     rowBaseAcc += 8;
                 }
 
-                uint16 compressedU = (uint16)u;
-                uint16 compressedV = (uint16)v;
+                uint16_t compressedU = (uint16_t)u;
+                uint16_t compressedV = (uint16_t)v;
                 fwrite(&compressedU, 2, 1, rowFile);
                 fwrite(&compressedV, 2, 1, rowFile);
                 rowAcc += 4;
@@ -127,19 +128,19 @@ void mergeByCompressedXOR(const char* folder /*end with slash*/, uint32 partitio
     // for destination orientation
     baseU = 0;
     baseV = 0;
-    uint64 colAcc = 0;
-    uint64 colBaseAcc = 0;
-    for (uint32 i = 0; i < partitions; i++) {
-        for (uint32 j = 0; j < partitions; j++) {
+    uint64_t colAcc = 0;
+    uint64_t colBaseAcc = 0;
+    for (uint32_t i = 0; i < partitions; i++) {
+        for (uint32_t j = 0; j < partitions; j++) {
             int splitAgain = config.IOSIZE;
             // before reading edges
             // (1) write rowAcc, rowBaseAcc to the offsetOffsetFile
             fwrite(&colAcc, 8, 1, colOffsetOffsetFile);
             fwrite(&colBaseAcc, 8, 1, colOffsetOffsetFile);
             // (2) write current baseU and BaseV to the file
-            baseBuffer = (colAcc << 14) | (uint64)(baseU >> 16);
+            baseBuffer = (colAcc << 14) | (uint64_t)(baseU >> 16);
             fwrite(&baseBuffer, 8, 1, colBaseFile);
-            baseBuffer = (colAcc << 14) | (uint64)(baseV >> 16) | 0x8000000000000000ul;
+            baseBuffer = (colAcc << 14) | (uint64_t)(baseV >> 16) | 0x8000000000000000ul;
             fwrite(&baseBuffer, 8, 1, colBaseFile);
             colBaseAcc += 16;
 
@@ -151,8 +152,8 @@ void mergeByCompressedXOR(const char* folder /*end with slash*/, uint32 partitio
 
             // read edge by edge
             for (int n = fread(readEdgeBuffer, 8, 1, blockReader); n > 0; n = fread(readEdgeBuffer, 8, 1, blockReader)) {
-                uint32 u = readEdgeBuffer[0];
-                uint32 v = readEdgeBuffer[1];
+                uint32_t u = readEdgeBuffer[0];
+                uint32_t v = readEdgeBuffer[1];
 
                 if ((u ^ baseU) & 0xFFFF0000) {
                     baseU = u & 0xFFFF0000;
@@ -172,16 +173,16 @@ void mergeByCompressedXOR(const char* folder /*end with slash*/, uint32 partitio
                 if (splitAgain == 0) {
                     // printf("line182\n");
                     // write current baseU and BaseV to the file
-                    baseBuffer = (colAcc << 14) | (uint64)(baseU >> 16);
+                    baseBuffer = (colAcc << 14) | (uint64_t)(baseU >> 16);
                     fwrite(&baseBuffer, 8, 1, colBaseFile);
-                    baseBuffer = (colAcc << 14) | (uint64)(baseV >> 16) | 0x8000000000000000ul;
+                    baseBuffer = (colAcc << 14) | (uint64_t)(baseV >> 16) | 0x8000000000000000ul;
                     fwrite(&baseBuffer, 8, 1, colBaseFile);
                     colBaseAcc += 16;
                     splitAgain = config.IOSIZE;
                 }
 
-                uint16 compressedU = (uint16)u;
-                uint16 compressedV = (uint16)v;
+                uint16_t compressedU = (uint16_t)u;
+                uint16_t compressedV = (uint16_t)v;
                 fwrite(&compressedU, 2, 1, colFile);
                 fwrite(&compressedV, 2, 1, colFile);
                 colAcc += 4;
@@ -197,16 +198,16 @@ void mergeByCompressedXOR(const char* folder /*end with slash*/, uint32 partitio
     fclose(colBaseFile);
     fclose(colOffsetOffsetFile);
 
-    printf("rowAcc:       %13llu bytes\n", rowAcc);
-    printf("rowBaseAcc:   %13llu bytes\n", rowBaseAcc);
-    printf("total:        %13llu bytes\n", rowAcc + rowBaseAcc);
+    printf("rowAcc:       %13lu bytes\n", rowAcc);
+    printf("rowBaseAcc:   %13lu bytes\n", rowBaseAcc);
+    printf("total:        %13lu bytes\n", rowAcc + rowBaseAcc);
 }
 
 int main(int argc, char** argv) {
     int opt;
     char* input = "";
-    uint32 vertices = -1;
-    uint32 partitions = -1;
+    uint32_t vertices = -1;
+    uint32_t partitions = -1;
     size_t edgeWeightUnit = 0;
     // i: input folder
     // v: number of vertices

@@ -1,3 +1,4 @@
+#include <stdint.h>
 #include <stdio.h>
 
 #include "graph/graph.h"
@@ -32,7 +33,7 @@ void TestPropagationBasedWCC() {
     }
 
     // initialize
-    double start = timer.Now();
+    double start = time_Now();
     graph_PreProcessForEachGrid(g, DestinationOrient, 8);
     int activity = g->Vertices;
     int iteration = 0;
@@ -57,11 +58,11 @@ void TestPropagationBasedWCC() {
         channel.activitiesWriter = tmp;
         bitmap_ClearAll(channel.activitiesWriter);
     }
-    double took = timer.Since(start);
+    double took = time_Since(start);
 
     Bitmap* counter = NewBitmap(g->Vertices);
     for (int i = 0; i < g->Vertices; i++) {
-        uint32 j = vector_GetUint32(label, i);
+        uint32_t j = vector_GetUint32(label, i);
         bitmap_Set(counter, j);
     }
     vector_Close(label);
@@ -79,7 +80,7 @@ int main() {
 extern inline void fg(const Offset* off, const void* rawEdgeList, int edgeListLen, const void* channel) {
     const Edge* edgeList = (Edge*)rawEdgeList;
     WCCChannel* ch = (WCCChannel*)channel;
-    uint32 u, v;
+    uint32_t u, v;
     bool repeat = false;
     for (int i = 0; i < edgeListLen; i++) {
         u = vector_GetUint32(ch->label, edgeList[i].U);

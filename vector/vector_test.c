@@ -1,11 +1,12 @@
 #include "vector.h"
 
 #include <assert.h>
+#include <stdint.h>
+#include <stdbool.h>
 
-#include "../type/type.h"
 
 void TestVectorInDiskMode() {
-    uint32 list[] = {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
+    uint32_t list[] = {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
     int list_len = sizeof(list) / sizeof(list[0]);
     Vector* vec = NewVector("./test.txt", false, list_len, sizeof(list));
     vector_Open(vec);
@@ -26,7 +27,7 @@ void TestVectorInDiskMode() {
 }
 
 void TestVectorInMemoryMode() {
-    uint32 list[] = {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
+    uint32_t list[] = {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
     int list_len = sizeof(list) / sizeof(list[0]);
     Vector* vec = NewVector("", true, list_len, sizeof(list));
     vector_Open(vec);

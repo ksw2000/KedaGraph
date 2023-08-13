@@ -16,8 +16,8 @@ typedef struct {
     Bitmap* activitiesWriter;
 } WCCChannel;
 
-inline bool scheduler(const Offset* off, const void* channel);
-inline void fg(const Offset* off, const void* rawEdgeList, int edgeListLen, const void* channel);
+inline bool scheduler(const Offset* restrict off, const void* restrict channel);
+inline void fg(const Offset* restrict off, const void* rawEdgeList, int edgeListLen, const void* channel);
 
 void TestPropagationBasedWCC() {
     Graph* g = NewGraph(Twitter2010, Compress_Xor);
@@ -32,7 +32,7 @@ void TestPropagationBasedWCC() {
     }
 
     // initialize
-    double start = timer.Now();
+    double start = time_Now();
     graph_PreProcessForEachGrid(g, DestinationOrient, 8);
     // return;
     int activity = g->Vertices;
@@ -58,11 +58,11 @@ void TestPropagationBasedWCC() {
         channel.activitiesWriter = tmp;
         bitmap_ClearAll(channel.activitiesWriter);
     }
-    double took = timer.Since(start);
+    double took = time_Since(start);
 
     Bitmap* counter = NewBitmap(g->Vertices);
     for (int i = 0; i < g->Vertices; i++) {
-        uint32 j = vector_GetUint32(label, i);
+        uint32_t j = vector_GetUint32(label, i);
         bitmap_Set(counter, j);
     }
     vector_Close(label);
@@ -78,23 +78,23 @@ int main() {
 }
 
 typedef struct {
-    uint16 U;
-    uint16 V;
+    uint16_t U;
+    uint16_t V;
 } CompressedEdge;
 
-extern inline void fg(const Offset* off, const void* rawEdgeList, int edgeListLen, const void* channel) {
+extern inline void fg(const Offset* restrict off, const void* rawEdgeList, int edgeListLen, const void* channel) {
     CompressedEdge* edgeList = (CompressedEdge*)rawEdgeList;
     WCCChannel* ch = (WCCChannel*)channel;
     // the pointer points to row-compressed/col-compressed
-    uint64 readCompressedEdgeAt = off->offset;
+    uint64_t readCompressedEdgeAt = off->offset;
     // baseU and baseV is valid only in [readCompressedEdgeAt, baseValidUntil)
-    uint64 baseValidUntil = off->decodingBaseValidUntil;
-    uint32 baseU = off->decodingBaseU;
-    uint32 baseV = off->decodingBaseV;
-    uint64 offsetBuffer[config.PAGESIZE >> 3];
-    uint64 offsetBufferCap = config.PAGESIZE >> 3;
-    uint64 offsetBufferLen = 0;
-    uint64 offsetBufferPoint = 0;
+    uint64_t baseValidUntil = off->decodingBaseValidUntil;
+    uint32_t baseU = off->decodingBaseU;
+    uint32_t baseV = off->decodingBaseV;
+    uint64_t offsetBuffer[config.PAGESIZE >> 3];
+    uint64_t offsetBufferCap = config.PAGESIZE >> 3;
+    uint64_t offsetBufferLen = 0;
+    uint64_t offsetBufferPoint = 0;
 
     int baseFile = open(ch->graph->baseFilename, O_RDONLY);
     lseek(baseFile, off->decodingBaseStartAt, SEEK_SET);
@@ -103,8 +103,8 @@ extern inline void fg(const Offset* off, const void* rawEdgeList, int edgeListLe
     edgeListLen = edgeListLen / sizeof(CompressedEdge);
 
     for (int i = 0; i < edgeListLen; i++) {
-        uint32 u = 0;
-        uint32 v = 0;
+        uint32_t u = 0;
+        uint32_t v = 0;
 
         // update baseU or baseV
         if (readCompressedEdgeAt == baseValidUntil) {
@@ -140,12 +140,12 @@ extern inline void fg(const Offset* off, const void* rawEdgeList, int edgeListLe
         }
 
         // decode u and v from compressed u, v;
-        u = (uint32)(edgeList[i].U) | baseU;
-        v = (uint32)(edgeList[i].V) | baseV;
+        u = (uint32_t)(edgeList[i].U) | baseU;
+        v = (uint32_t)(edgeList[i].V) | baseV;
         readCompressedEdgeAt += 4;
 
-        uint32 labelU = vector_GetUint32(ch->label, u);
-        uint32 labelV = vector_GetUint32(ch->label, v);
+        uint32_t labelU = vector_GetUint32(ch->label, u);
+        uint32_t labelV = vector_GetUint32(ch->label, v);
         if (labelU < labelV) {
             vector_AtomicSetUint32(ch->label, v, labelU);
             *(ch->activity) = *(ch->activity) + 1;
@@ -156,6 +156,6 @@ extern inline void fg(const Offset* off, const void* rawEdgeList, int edgeListLe
     close(baseFile);
 }
 
-extern inline bool scheduler(const Offset* off, const void* channel) {
+extern inline bool scheduler(const Offset* restrict off, const void* restrict channel) {
     return bitmap_Get(((WCCChannel*)channel)->activitiesReader, off->crossAxis) ? true : false;
 }

@@ -1,6 +1,7 @@
-#include "../type/type.h"
 #include "bitmap.h"
 #include <assert.h>
+#include <stdio.h>
+#include <stdbool.h>
 
 bool inList(int* list, int list_len, int n){
     int i = 0;

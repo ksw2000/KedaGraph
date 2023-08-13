@@ -1,23 +1,24 @@
 #include <assert.h>
 #include <fcntl.h>  // open()
 #include <getopt.h>
+#include <stdint.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>  // read() write() pread()
 
 #include "../config/config.h"
-#include "../type/type.h"
 
 const char* LiveJournal = "/home/inhpc/Documents/data/LiveJournal/";
 typedef struct {
-    uint16 U;
-    uint16 V;
+    uint16_t U;
+    uint16_t V;
 } CompressedEdge;
 
 typedef struct {
-    uint32 U;
-    uint32 V;
+    uint32_t U;
+    uint32_t V;
 } Edge;
 
 void TestIsDecodedFileEqualToOriginalFile(FILE* groundTruth, FILE* decodeFile) {
@@ -36,10 +37,10 @@ void TestIsDecodedFileEqualToOriginalFile(FILE* groundTruth, FILE* decodeFile) {
         }
         line++;
     }
-    if(incorrect){
+    if (incorrect) {
         printf("TestIsDecodedFileEqualToOriginalFile() Fail\n");
         assert(false);
-    }else{
+    } else {
         printf("✅ TestIsDecodedFileEqualToOriginalFile() Success\n");
     }
 }
@@ -55,12 +56,12 @@ int main() {
     FILE* groundTruth = fopen("/home/inhpc/Documents/data/LiveJournal/column", "rb");
     assert(groundTruth);
 
-    uint32 baseU = 0;
-    uint32 baseV = 0;
-    uint64 current = 0;
-    uint64 next = 0;
+    uint32_t baseU = 0;
+    uint32_t baseV = 0;
+    uint64_t current = 0;
+    uint64_t next = 0;
     CompressedEdge colBuffer;
-    uint64 offsetBuffer;
+    uint64_t offsetBuffer;
     for (int n = fread(&offsetBuffer, 8, 1, readOffsets); n > 0; n = fread(&offsetBuffer, 8, 1, readOffsets)) {
         next = (offsetBuffer & 0x7FFFFFFFFFFF0000UL) >> 16;
         if (next > current) {
@@ -71,27 +72,27 @@ int main() {
                     printf("line41\n");
                     goto End;
                 }
-                uint32 u = ((uint32)(colBuffer.U) | baseU);
-                uint32 v = ((uint32)(colBuffer.V) | baseV);
+                uint32_t u = ((uint32_t)(colBuffer.U) | baseU);
+                uint32_t v = ((uint32_t)(colBuffer.V) | baseV);
                 fwrite(&u, 4, 1, decodeFile);
                 fwrite(&v, 4, 1, decodeFile);
                 current += m * 4;
             }
-        } else if(next == current){
+        } else if (next == current) {
             if (offsetBuffer & 0x8000000000000000UL) {
                 baseV = (offsetBuffer & 0xFFFFUL) << 16;
             } else {
                 baseU = (offsetBuffer & 0xFFFFUL) << 16;
             }
-        } else{
+        } else {
             assert(false);
         }
     }
 End:
     // 由於有可能在 offset 讀完時，row, col 還沒解壓縮完，遇到此狀況時，還是要繼續解壓縮
-    for(int n = fread(&colBuffer, 4, 1, read); n > 0; n = fread(&colBuffer, 4, 1, read)){
-        uint32 u = ((uint32)(colBuffer.U) | baseU);
-        uint32 v = ((uint32)(colBuffer.V) | baseV);
+    for (int n = fread(&colBuffer, 4, 1, read); n > 0; n = fread(&colBuffer, 4, 1, read)) {
+        uint32_t u = ((uint32_t)(colBuffer.U) | baseU);
+        uint32_t v = ((uint32_t)(colBuffer.V) | baseV);
         fwrite(&u, 4, 1, decodeFile);
         fwrite(&v, 4, 1, decodeFile);
         // current += m * 4; unused

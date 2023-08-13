@@ -5,11 +5,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
 #include <sys/mman.h>  // mmap()
 #include <unistd.h>    // write()
 
 #include "../config/config.h"
-#include "../type/type.h"
 
 typedef struct {
     size_t len;
@@ -68,23 +69,50 @@ extern inline void vector_Close(Vector* vec) {
     vec->data = NULL;
 }
 
-extern inline void vector_AtomicAddUint32(Vector* vec, int index, uint32 adder) {
-    __atomic_fetch_add_4((uint32*)vec->data + index, adder, __ATOMIC_SEQ_CST);
+extern inline void vector_AtomicAddUint32(Vector* vec, int index, uint32_t adder) {
+    __atomic_fetch_add_4((uint32_t*)vec->data + index, adder, __ATOMIC_SEQ_CST);
 }
 
-extern inline void vector_AtomicSetUint32(Vector* vec, int index, uint32 setter) {
-    __sync_bool_compare_and_swap_4((uint32*)vec->data + index, ((uint32*)vec->data)[index], setter);
+extern inline void vector_AtomicAddFloat32(Vector* vec, int index, float adder){
+    volatile float newV, oldV;
+    do{
+        oldV = *((float*)vec->data + index);
+        newV = oldV + adder;
+    }while(!__sync_bool_compare_and_swap_4((float*)vec->data + index, oldV, newV));
 }
 
-extern inline void vector_AtomicSetUint64(Vector* vec, int index, uint64 setter) {
-    __sync_bool_compare_and_swap_8((uint64*)vec->data + index, ((uint64*)vec->data)[index], setter);
+extern inline void vector_AtomicSetUint32(Vector* vec, uint32_t index, uint32_t setter) {
+    while(!__sync_bool_compare_and_swap_4((uint32_t*)vec->data + index, ((uint32_t*)vec->data)[index], setter));
 }
 
-extern inline uint32 vector_GetUint32(const Vector* vec, uint32 index) {
+extern inline void vector_setUint32(Vector* vec, uint32_t index, uint32_t setter) {
+    memcpy(vec->data + index, &setter, 4);
+}
+
+extern inline void vector_setFloat32(Vector* vec, uint32_t index, uint64_t setter) {
+    memcpy(vec->data + index, &setter, 4);
+}
+
+extern inline void vector_AtomicSetFloat32(Vector* vec, uint32_t index, float setterF) {
+    uint32_t setter;
+    do{
+        memcpy(&setter, &setterF, 4);
+    }while (__sync_bool_compare_and_swap_4((uint32_t*)vec->data + index, ((uint32_t*)vec->data)[index], setter));
+}
+
+extern inline void vector_AtomicSetuint64_t(Vector* vec, uint32_t index, uint64_t setter) {
+    while(!__sync_bool_compare_and_swap_8((uint64_t*)vec->data + index, ((uint64_t*)vec->data)[index], setter));
+}
+
+extern inline uint32_t vector_GetUint32(const Vector* vec, uint32_t index) {
     // assert(index < vec->len);
-    return ((uint32*)vec->data)[index];
+    return ((uint32_t*)vec->data)[index];
 }
 
-extern inline uint64 vector_GetUint64(const Vector* vec, uint32 index) {
-    return ((uint64*)vec->data)[index];
+extern inline float vector_GetFloat32(const Vector* vec, uint32_t index){
+    return ((float*)vec->data)[index];
+}
+
+extern inline uint64_t vector_Getuint64_t(const Vector* vec, uint32_t index) {
+    return ((uint64_t*)vec->data)[index];
 }

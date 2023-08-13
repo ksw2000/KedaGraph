@@ -10,10 +10,10 @@ typedef struct offset {
     int mainAxis;
     int offsetID;
     // used for processing compressed data
-    uint64 decodingBaseStartAt;
-    uint32 decodingBaseU;
-    uint32 decodingBaseV;
-    uint64 decodingBaseValidUntil;
+    uint64_t decodingBaseStartAt;
+    uint32_t decodingBaseU;
+    uint32_t decodingBaseV;
+    uint64_t decodingBaseValidUntil;
 } Offset;
 
 typedef struct {
@@ -34,7 +34,7 @@ OffsetQueue* NewOffsetQueue() {
     return q;
 }
 
-extern inline void offsetQueue_Enqueue(OffsetQueue* __restrict__ q, Offset* off) {
+extern inline void offsetQueue_Enqueue(OffsetQueue* restrict q, Offset* off) {
     if (q->top == q->cap) {
         Offset** new = realloc(q->list, sizeof(Offset*) * q->cap << 1);
         assert(new != NULL);
@@ -52,11 +52,11 @@ Offset* offsetQueue_Dequeue(OffsetQueue* q) {
     return off;
 }
 
-extern inline void offsetQueue_StartRead(OffsetQueue* __restrict__ q) {
+extern inline void offsetQueue_StartRead(OffsetQueue* restrict q) {
     q->bottom = 0;
 }
 
-extern inline Offset* offsetQueue_AtomicRead(OffsetQueue* __restrict__ q) {
+extern inline Offset* offsetQueue_AtomicRead(OffsetQueue* restrict q) {
     pthread_mutex_lock(&q->mutex);
     if (q->bottom >= q->top) {
         pthread_mutex_unlock(&q->mutex);

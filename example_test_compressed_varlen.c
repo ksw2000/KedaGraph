@@ -1,3 +1,4 @@
+#include <stdint.h>
 #include <stdio.h>
 
 #include "graph/graph.h"
@@ -16,8 +17,13 @@ typedef struct {
     Bitmap* activitiesWriter;
 } WCCChannel;
 
-inline bool scheduler(const Offset* off, const void* channel);
+inline bool scheduler(const Offset* restrict off, const void* restrict channel);
 inline void fg(const Offset* off, const void* rawEdgeList, int edgeListLen, const void* channel);
+void TestPropagationBasedWCC();
+
+int main() {
+    TestPropagationBasedWCC();
+}
 
 void TestPropagationBasedWCC() {
     Graph* g = NewGraph(Twitter2010, Compress_VarLen);
@@ -32,7 +38,7 @@ void TestPropagationBasedWCC() {
     }
 
     // initialize
-    double start = timer.Now();
+    double start = time_Now();
     graph_PreProcessForEachGrid(g, DestinationOrient, 8);
     // return;
     int activity = g->Vertices;
@@ -58,11 +64,11 @@ void TestPropagationBasedWCC() {
         channel.activitiesWriter = tmp;
         bitmap_ClearAll(channel.activitiesWriter);
     }
-    double took = timer.Since(start);
+    double took = time_Since(start);
 
     Bitmap* counter = NewBitmap(g->Vertices);
     for (int i = 0; i < g->Vertices; i++) {
-        uint32 j = vector_GetUint32(label, i);
+        uint32_t j = vector_GetUint32(label, i);
         bitmap_Set(counter, j);
     }
     vector_Close(label);
@@ -73,56 +79,86 @@ void TestPropagationBasedWCC() {
     printf("bitmap counter wcc: %d took: %fs\n", bitmap_GetSetBits(counter), took);
 }
 
-int main() {
-    TestPropagationBasedWCC();
-}
+// inline int decodeX(const uint8_t* restrict encoded, int maxEncodedLen, int32_t* restrict decodedU, int32_t* restrict decodedV) {
+//     int i = 0;
+//     // decode U
+//     uint32_t tmp = 0;
+//     for (; ((encoded[i] >> 7) & 1) == 0; i++) {
+//         tmp = tmp | ((encoded[i] & 0x7F) << (7 * i));
+//     }
+//     // if tmp is negative
+//     if (tmp >> (7 * i - 1) & 1) {
+//         tmp = ~tmp | (1 << (7 * i - 1));
+//     }
+//     *decodedU = tmp;
 
-inline int decodeX(const uint8* __restrict__ encoded, int maxEncodedLen, int32* __restrict__ decodedU, int32* __restrict__ decodedV) {
+//     // decodeV
+//     tmp = 0;
+//     int j = 0;
+//     for (; i < maxEncodedLen && ((encoded[i] >> 7) & 1) == 1; i++) {
+//         tmp = tmp | ((encoded[i] & 0x7F) << (7 * j));
+//         j++;
+//     }
+
+//     if ((tmp >> (7 * j - 1)) & 1) {
+//         tmp = ~tmp | (1 << (7 * j - 1));
+//     }
+//     *decodedV = tmp;
+
+//     return i;
+// }
+
+inline int decodeX(const uint8_t* restrict encoded, int maxEncodedLen, uint32_t* restrict decodedU, uint32_t* restrict decodedV) {
     int i = 0;
+    int shift = 0;
     // decode U
-    uint32 tmp = 0;
-    for (; ((encoded[i] >> 7) & 1) == 0; i++) {
-        tmp = tmp | ((encoded[i] & 0x7F) << (7 * i));
+    *decodedU = 0;
+    while (!(*encoded >> 7 & 1)) {
+        *decodedU = *decodedU | ((*encoded & 0x7F) << shift);
+        i++;
+        shift += 7;
+        encoded++;
     }
-    // if tmp is negative
-    if ((tmp >> (7 * i - 1)) & 1) {
-        tmp = ~tmp | (1 << (7 * i - 1));
-    }
-    *decodedU = tmp;
+    shift--;
 
-    // decodeV
-    tmp = 0;
-    int j = 0;
-    for (; i < maxEncodedLen && ((encoded[i] >> 7) & 1) == 1; i++) {
-        tmp = tmp | ((encoded[i] & 0x7F) << (7 * j));
-        j++;
+    if (*decodedU >> shift & 1) {
+        *decodedU = (~(*decodedU)) | (1 << shift);
     }
-    // if tmp is negative
-    // if (encoded[i-1] & 0x40) {
-    if ((tmp >> (7 * j - 1)) & 1) {
-        tmp = ~tmp | (1 << (7 * j - 1));
+
+    // decode v
+    *decodedV = 0;
+    shift = 0;
+    while (i < maxEncodedLen && (*encoded >> 7 & 1)) {
+        *decodedV = *decodedV | ((*encoded & 0x7F) << shift);
+        i++;
+        encoded++;
+        shift += 7;
     }
-    *decodedV = tmp;
+    shift--;
+
+    if (*decodedV >> shift & 1) {
+        *decodedV = (~(*decodedV)) | (1 << shift);
+    }
 
     return i;
 }
 
 extern inline void fg(const Offset* off, const void* rawEdgeList, int edgeListLen, const void* channel) {
     WCCChannel* ch = (WCCChannel*)channel;
-    uint32 startU = off->decodingBaseU;
-    uint32 startV = off->decodingBaseV;
-    uint32 u = 0;
-    uint32 v = 0;
-    int32 decodedDeltaU, decodedDeltaV;
-    // uint64 bufferReaderIndex = 0;
-    for (uint64 i = 0; i < edgeListLen;) {
-        i += decodeX((uint8*)rawEdgeList + i, edgeListLen - i, &decodedDeltaU, &decodedDeltaV);
+    uint32_t startU = off->decodingBaseU;
+    uint32_t startV = off->decodingBaseV;
+    uint32_t u = 0;
+    uint32_t v = 0;
+    uint32_t decodedDeltaU, decodedDeltaV;
+    // uint64_t bufferReaderIndex = 0;
+    for (uint64_t i = 0; i < edgeListLen;) {
+        i += decodeX((uint8_t*)rawEdgeList + i, edgeListLen - i, &decodedDeltaU, &decodedDeltaV);
 
         u = startU + decodedDeltaU;
         v = startV + decodedDeltaV;
 
-        uint32 labelU = vector_GetUint32(ch->label, u);
-        uint32 labelV = vector_GetUint32(ch->label, v);
+        uint32_t labelU = vector_GetUint32(ch->label, u);
+        uint32_t labelV = vector_GetUint32(ch->label, v);
         if (labelU < labelV) {
             vector_AtomicSetUint32(ch->label, v, labelU);
             *(ch->activity) = *(ch->activity) + 1;
@@ -131,6 +167,6 @@ extern inline void fg(const Offset* off, const void* rawEdgeList, int edgeListLe
     }
 }
 
-extern inline bool scheduler(const Offset* off, const void* channel) {
+extern inline bool scheduler(const Offset* restrict off, const void* restrict channel) {
     return bitmap_Get(((WCCChannel*)channel)->activitiesReader, off->crossAxis) ? true : false;
 }
