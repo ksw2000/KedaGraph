@@ -2,38 +2,41 @@
 #include <assert.h>
 #include <fcntl.h>  // open() posix_fadvise()
 #include <pthread.h>
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>  // read() write() pread()
 
 #include "../bitmap/bitmap.h"
 #include "../config/config.h"
-#include "../type/type.h"
 #include "../util/util.h"
 #include "../vector/vector.h"
 #include "offset.h"
 
 typedef struct {
-    uint32 U;
-    uint32 V;
+    const uint32_t U;
+    const uint32_t V;
 } Edge;
 
 typedef enum {
     Compress_None,
     Compress_Xor,
     Compress_VarLen,
+    Compress_VarLen2,
+    Compress_VarLen3,
 } CompressScheme;
 
 typedef struct {
-    uint32 Vertices;
-    uint32 Partitions;
-    uint64 Edges;
+    uint32_t Vertices;
+    uint32_t Partitions;
+    uint64_t Edges;
     char* dataDirectory;
     OffsetQueue* offsets;
     CompressScheme compressScheme;
     // used for reading edges
     int fd;
-    uint32 threads;
+    uint32_t threads;
     void* bufferInHeap;
     pthread_t* threadList;
     // used for reading compressed edges
@@ -79,10 +82,10 @@ typedef enum {
 // column_offset
 // 0 8-byte fileSize(grid_0_0) + 8-byte [fileSize(grid_0_0)+fileSize(grid_1_0)] + ...
 
-Graph* NewGraph(const char* dir, CompressScheme compressScheme) {
+Graph* NewGraph(const char* restrict dir, CompressScheme compressScheme) {
     int edgeType;
-    uint32 vertices, partitions;
-    uint64 edges;
+    uint32_t vertices, partitions;
+    uint64_t edges;
 
     // open meta file
     char* meta = calloc(strlen(dir) + 8, sizeof(char));
@@ -97,7 +100,7 @@ Graph* NewGraph(const char* dir, CompressScheme compressScheme) {
     free(meta);
 
     // read meta file
-    int n = fscanf(f, "%d %u %llu %u", &edgeType, &vertices, &edges, &partitions);
+    int n = fscanf(f, "%d %u %lu %u", &edgeType, &vertices, &edges, &partitions);
     assert(n == 4);
     fclose(f);
 
@@ -112,13 +115,13 @@ Graph* NewGraph(const char* dir, CompressScheme compressScheme) {
     return g;
 }
 
-extern inline uint32 graph_GetPartitionID(const Graph* g, uint32 vertexID) {
+extern inline uint32_t graph_GetPartitionID(const Graph* restrict g, uint32_t vertexID) {
     return util_GetPartitionID(g->Vertices, g->Partitions, vertexID);
 }
 
-void searchBaseStart(uint64 start, uint64 end, uint64 target, const char* dataDir, Orient orientation, uint32* baseU, uint32* baseV, uint64* baseValidStartAt, uint64* baseValidUntil);
+static inline void searchBaseStart(uint64_t start, uint64_t end, uint64_t target, const char* dataDir, Orient orientation, uint32_t* baseU, uint32_t* baseV, uint64_t* baseValidStartAt, uint64_t* baseValidUntil);
 
-static inline OffsetQueue* getOffsetWithoutCompressed(const Graph* g, Orient orientation) {
+static inline OffsetQueue* getOffsetWithoutCompressed(const Graph* restrict g, Orient orientation) {
     char* input = calloc(strlen(g->dataDirectory) + 32, sizeof(char));
     strcpy(input, g->dataDirectory);
     switch (orientation) {
@@ -140,24 +143,24 @@ static inline OffsetQueue* getOffsetWithoutCompressed(const Graph* g, Orient ori
     size_t offsetLen = g->Partitions * g->Partitions + 1;
 
     // 8bytes ... 8bytes
-    int64* offsets = calloc(offsetLen, sizeof(int64));
-    int n = read(fd, offsets, offsetLen * sizeof(int64));
-    assert(n == offsetLen * sizeof(int64));
+    int64_t* offsets = calloc(offsetLen, sizeof(int64_t));
+    int n = read(fd, offsets, offsetLen * sizeof(int64_t));
+    assert(n == offsetLen * sizeof(int64_t));
     close(fd);
 
     // initialize queue
     OffsetQueue* queue = NewOffsetQueue();
 
     // generate offset
-    int64 offsetAccumulator = 0;
+    int64_t offsetAccumulator = 0;
     int k = 0;
     for (int i = 0; i < g->Partitions; i++) {
         for (int j = 0; j < g->Partitions; j++) {
-            int64 beginOffset = offsets[i * g->Partitions + j];
+            int64_t beginOffset = offsets[i * g->Partitions + j];
             if (beginOffset - offsetAccumulator >= config.PAGESIZE) {
                 offsetAccumulator = beginOffset / config.PAGESIZE * config.PAGESIZE;
             }
-            int64 endOffset = offsets[i * g->Partitions + j + 1];
+            int64_t endOffset = offsets[i * g->Partitions + j + 1];
             if (endOffset <= offsetAccumulator) {
                 continue;
             }
@@ -188,7 +191,7 @@ static inline OffsetQueue* getOffsetWithoutCompressed(const Graph* g, Orient ori
     return queue;
 }
 
-static inline OffsetQueue* getOffsetXORVer(const Graph* g, Orient orientation) {
+static inline OffsetQueue* getOffsetXORVer(const Graph* restrict g, Orient orientation) {
     char* input = calloc(strlen(g->dataDirectory) + 32, sizeof(char));
     strcpy(input, g->dataDirectory);
     switch (orientation) {
@@ -200,6 +203,7 @@ static inline OffsetQueue* getOffsetXORVer(const Graph* g, Orient orientation) {
             break;
         default:
             assert(false);
+            // static_assert(false, "unsupported orientation");
     }
 
     // read offset file
@@ -212,24 +216,24 @@ static inline OffsetQueue* getOffsetXORVer(const Graph* g, Orient orientation) {
     offsetLen = offsetLen << 1;
 
     // 8bytes ... 8bytes
-    int64* offsets = calloc(offsetLen, sizeof(int64));
-    int n = read(fd, offsets, offsetLen * sizeof(int64));
-    assert(n == offsetLen * sizeof(int64));
+    int64_t* offsets = calloc(offsetLen, sizeof(int64_t));
+    int n = read(fd, offsets, offsetLen * sizeof(int64_t));
+    assert(n == offsetLen * sizeof(int64_t));
     close(fd);
 
     // initialize queue
     OffsetQueue* queue = NewOffsetQueue();
 
     // generate offset
-    int64 offsetAccumulator = 0;
+    int64_t offsetAccumulator = 0;
     int k = 0;
     for (int i = 0; i < g->Partitions; i++) {
         for (int j = 0; j < g->Partitions; j++) {
-            int64 beginOffset = offsets[(i * g->Partitions + j) << 1];
+            int64_t beginOffset = offsets[(i * g->Partitions + j) << 1];
             if (beginOffset - offsetAccumulator >= config.PAGESIZE) {
                 offsetAccumulator = beginOffset / config.PAGESIZE * config.PAGESIZE;
             }
-            int64 endOffset = offsets[(i * g->Partitions + j + 1) << 1];
+            int64_t endOffset = offsets[(i * g->Partitions + j + 1) << 1];
             if (endOffset <= offsetAccumulator) {
                 continue;
             }
@@ -269,7 +273,7 @@ static inline OffsetQueue* getOffsetXORVer(const Graph* g, Orient orientation) {
     return queue;
 }
 
-static inline OffsetQueue* getOffsetVarLenIntVer(const Graph* g, Orient orientation) {
+static inline OffsetQueue* getOffsetVarLenIntVer(const Graph* restrict g, Orient orientation) {
     char* input = calloc(strlen(g->dataDirectory) + 32, sizeof(char));
     strcpy(input, g->dataDirectory);
     switch (orientation) {
@@ -291,11 +295,11 @@ static inline OffsetQueue* getOffsetVarLenIntVer(const Graph* g, Orient orientat
 
     // [4-byte row] [4-byte column] [8-byte offset] [4-byte startU] [4-byte startV]
     struct {
-        uint32 rowID;
-        uint32 colID;
-        uint64 offset;
-        uint32 startU;
-        uint32 startV;
+        uint32_t rowID;
+        uint32_t colID;
+        uint64_t offset;
+        uint32_t startU;
+        uint32_t startV;
     } buffer;
 
     // initialize queue
@@ -327,7 +331,115 @@ static inline OffsetQueue* getOffsetVarLenIntVer(const Graph* g, Orient orientat
     return queue;
 }
 
-extern inline void graph_PreProcessForEachGrid(Graph* g, Orient orientation, uint32 threads) {
+static inline OffsetQueue* getOffsetVarLenIntVer2(const Graph* restrict g, Orient orientation) {
+    char* input = calloc(strlen(g->dataDirectory) + 32, sizeof(char));
+    strcpy(input, g->dataDirectory);
+    switch (orientation) {
+        case DestinationOrient:
+            strcat(input, "col-offset-varlen2");
+            break;
+        case SourceOrient:
+            strcat(input, "row-offset-varlen2");
+            break;
+        default:
+            fprintf(stderr, "orientation error");
+            exit(EXIT_FAILURE);
+    }
+
+    // read offset file
+    FILE* f = fopen(input, "rb");
+    assert(f);
+    free(input);
+
+    // [4-byte row] [4-byte column] [8-byte offset]
+    struct {
+        uint32_t rowID;
+        uint32_t colID;
+        uint64_t offset;
+    } buffer;
+
+    // initialize queue
+    OffsetQueue* queue = NewOffsetQueue();
+
+    int k = 0;
+    Offset* previousOff = NULL;
+    for (int n = fread(&buffer, sizeof(buffer), 1, f); n; n = fread(&buffer, sizeof(buffer), 1, f)) {
+        Offset* off = calloc(1, sizeof(Offset));
+        off->offset = buffer.offset;
+        // count length after reading off->length =
+        off->mainAxis = buffer.rowID;
+        off->crossAxis = buffer.colID;
+        off->offsetID = k;
+        offsetQueue_Enqueue(queue, off);
+
+        if (k > 0) {
+            previousOff->length = off->offset - previousOff->offset;
+        }
+
+        previousOff = off;
+        k++;
+    }
+    offsetQueue_Dequeue(queue);
+
+    fclose(f);
+    return queue;
+}
+
+static inline OffsetQueue* getOffsetVarLenIntVer3(const Graph* restrict g, Orient orientation) {
+    char* input = calloc(strlen(g->dataDirectory) + 32, sizeof(char));
+    strcpy(input, g->dataDirectory);
+    switch (orientation) {
+        case DestinationOrient:
+            strcat(input, "col-offset-varlen3");
+            break;
+        case SourceOrient:
+            strcat(input, "row-offset-varlen3");
+            break;
+        default:
+            fprintf(stderr, "orientation error");
+            exit(EXIT_FAILURE);
+    }
+
+    // read offset file
+    FILE* f = fopen(input, "rb");
+    assert(f);
+    free(input);
+
+    // [4-byte row] [4-byte column] [8-byte offset]
+    struct {
+        uint32_t rowID;
+        uint32_t colID;
+        uint64_t offset;
+    } buffer;
+
+    // initialize queue
+    OffsetQueue* queue = NewOffsetQueue();
+
+    int k = 0;
+    Offset* previousOff = NULL;
+    for (int n = fread(&buffer, sizeof(buffer), 1, f); n; n = fread(&buffer, sizeof(buffer), 1, f)) {
+        Offset* off = calloc(1, sizeof(Offset));
+        off->offset = buffer.offset;
+        // count length after reading off->length =
+        off->mainAxis = buffer.rowID;
+        off->crossAxis = buffer.colID;
+        off->offsetID = k;
+        offsetQueue_Enqueue(queue, off);
+
+        if (k > 0) {
+            previousOff->length = off->offset - previousOff->offset;
+        }
+
+        previousOff = off;
+        k++;
+    }
+    offsetQueue_Dequeue(queue);
+
+    fclose(f);
+    return queue;
+}
+
+extern inline void graph_PreProcessForEachGrid(Graph* restrict g, Orient orientation, uint32_t threads) {
     switch (g->compressScheme) {
         case Compress_None:
             g->offsets = getOffsetWithoutCompressed(g, orientation);
@@ -337,6 +449,12 @@ extern inline void graph_PreProcessForEachGrid(Graph* g, Orient orientation, uin
             break;
         case Compress_VarLen:
             g->offsets = getOffsetVarLenIntVer(g, orientation);
+            break;
+        case Compress_VarLen2:
+            g->offsets = getOffsetVarLenIntVer2(g, orientation);
+            break;
+        case Compress_VarLen3:
+            g->offsets = getOffsetVarLenIntVer3(g, orientation);
             break;
         default:
             assert(false);
@@ -389,6 +507,28 @@ extern inline void graph_PreProcessForEachGrid(Graph* g, Orient orientation, uin
             default:
                 assert(false);
         }
+    } else if (g->compressScheme == Compress_VarLen2) {
+        switch (orientation) {
+            case DestinationOrient:
+                strcat(input, "col-compressed-varlen2");
+                break;
+            case SourceOrient:
+                strcat(input, "row-compressed-varlen2");
+                break;
+            default:
+                assert(false);
+        }
+    } else if (g->compressScheme == Compress_VarLen3) {
+        switch (orientation) {
+            case DestinationOrient:
+                strcat(input, "col-compressed-varlen3");
+                break;
+            case SourceOrient:
+                strcat(input, "row-compressed-varlen3");
+                break;
+            default:
+                assert(false);
+        }
     } else {
         assert(false);
     }
@@ -412,7 +552,7 @@ typedef struct {
     void (*fg)(const Offset* off, const void* edgeList, int edgeListLen, const void* channel);
 } GridArgs;
 
-extern inline void graph_ForEachGrid(const Graph* g, const Orient orientation, const void* channel,
+extern inline void graph_ForEachGrid(const Graph* restrict g, const Orient orientation, const void* channel,
                                      bool scheduler(const Offset* off, const void* channel),
                                      void fg(const Offset* off, const void* edgeList, int edgeListLen, const void* channel)) {
     offsetQueue_StartRead(g->offsets);
@@ -429,6 +569,8 @@ extern inline void graph_ForEachGrid(const Graph* g, const Orient orientation, c
                 break;
             case Compress_Xor:
             case Compress_VarLen:
+            case Compress_VarLen2:
+            case Compress_VarLen3:
                 pthread_create(g->threadList + i, NULL, forEachGridRawVer, _channel);
                 break;
             default:
@@ -472,7 +614,7 @@ void* forEachGridRawVer(void* _channel) {
     return NULL;
 }
 
-extern inline void graph_PostProcessForEachGrid(Graph* g) {
+extern inline void graph_PostProcessForEachGrid(const Graph* restrict g) {
     free(g->bufferInHeap);
     free(g->threadList);
     close(g->fd);
@@ -480,7 +622,7 @@ extern inline void graph_PostProcessForEachGrid(Graph* g) {
 
 // TODO
 // This is now search sequentially without binary search
-void searchBaseStart(uint64 start, uint64 end, uint64 target, const char* dataDir, Orient orientation, uint32* baseU, uint32* baseV, uint64* baseValidStartAt, uint64* baseValidUntil) {
+static inline void searchBaseStart(uint64_t start, uint64_t end, uint64_t target, const char* dataDir, Orient orientation, uint32_t* baseU, uint32_t* baseV, uint64_t* baseValidStartAt, uint64_t* baseValidUntil) {
     // 在 start 和 end 中尋找 <= target 者的 offset 將其設為 baseValidStartAt
     char* offsetFileName = calloc(strlen(dataDir) + 32, sizeof(char));
     strcpy(offsetFileName, dataDir);
@@ -492,19 +634,19 @@ void searchBaseStart(uint64 start, uint64 end, uint64 target, const char* dataDi
         assert(false);
     }
 
-    uint64 lastUChanged = 0;  // the last offset of u changed
-    uint64 lastVChanged = 0;  // the last offset of v changed
+    uint64_t lastUChanged = 0;  // the last offset of u changed
+    uint64_t lastVChanged = 0;  // the last offset of v changed
 
     FILE* f = fopen(offsetFileName, "r");
     assert(f);
     fseek(f, start, SEEK_SET);
-    uint64 buffer = 0;
-    uint64 current = start;
+    uint64_t buffer = 0;
+    uint64_t current = start;
 
     for (int n = fread(&buffer, 8, 1, f); n > 0; n = fread(&buffer, 8, 1, f)) {
-        // uint64 uvOffset = (buffer & 0x7FFFFFFFFFFF0000UL) >> 16;
+        // uint64_t uvOffset = (buffer & 0x7FFFFFFFFFFF0000UL) >> 16;
         // uvOffset << 2
-        uint64 uvOffset = (buffer & 0x7FFFFFFFFFFF0000UL) >> 14;
+        uint64_t uvOffset = (buffer & 0x7FFFFFFFFFFF0000UL) >> 14;
         if (uvOffset > target) {
             *baseValidUntil = uvOffset;
             break;
