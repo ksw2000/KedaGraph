@@ -31,6 +31,29 @@ typedef struct {
     uint32_t V;
 } Edge;
 
+void showHeadOfOriginalFile(FILE* groundTruth, FILE* decodeFile) {
+    uint32_t u, v;
+    uint32_t x, y;
+    int n;
+    int maxIncorrect = 10;
+    for (int i = 0; ; i++) {
+        n = fread(&u, 4, 1, groundTruth);
+        if(n == 0) break;
+        n = fread(&v, 4, 1, groundTruth);
+        if(n == 0) break;
+        n = fread(&x, 4, 1, decodeFile);
+        if(n == 0) break;
+        n = fread(&y, 4, 1, decodeFile);
+        if(n == 0) break;
+
+        if(u != x || v != y){
+            printf("u: %u v: %u u':%d v':%d\n", u, v, x, y);
+            maxIncorrect--;
+        }
+        if(maxIncorrect == 0) break;
+    }
+}
+
 void TestIsDecodedFileEqualToOriginalFile(FILE* groundTruth, FILE* decodeFile) {
     Edge buffer;
     Edge buffer2;
@@ -39,7 +62,7 @@ void TestIsDecodedFileEqualToOriginalFile(FILE* groundTruth, FILE* decodeFile) {
     for (int n = fread(&buffer, 8, 1, groundTruth); n > 0; n = fread(&buffer, 8, 1, groundTruth)) {
         fread(&buffer2, 8, 1, decodeFile);
         if (buffer.U != buffer2.U || buffer.V != buffer2.V) {
-            printf("buffer: (%x, %x) buffer2: (%x, %x) line:%d\n", buffer.U, buffer.V, buffer2.U, buffer2.V, line);
+            printf("(%x, %x) (%x, %x) line:%d\n", buffer.U, buffer.V, buffer2.U, buffer2.V, line);
             incorrect++;
         }
         if (incorrect > 30) {
@@ -49,40 +72,47 @@ void TestIsDecodedFileEqualToOriginalFile(FILE* groundTruth, FILE* decodeFile) {
     }
     if (incorrect) {
         printf("TestIsDecodedFileEqualToOriginalFile() Fail\n");
+        showHeadOfOriginalFile(groundTruth, decodeFile);
         assert(false);
     } else {
         printf("✅ TestIsDecodedFileEqualToOriginalFile() Success\n");
     }
 }
 
-void showHeadOfOriginalFile() {
-    FILE* original = fopen("/home/inhpc/Documents/data/LiveJournal/row", "rb");
-    assert(original);
-    FILE* decoded = fopen("/home/inhpc/Documents/data/LiveJournal/row-varlen3-decode", "rb");
-    assert(decoded);
-    uint32_t u, v = 52891;
-    uint32_t x, y;
-    for (int i = 0; v >= 52890; i++) {
-        fread(&u, 4, 1, original);
-        fread(&v, 4, 1, original);
-        fread(&x, 4, 1, decoded);
-        fread(&y, 4, 1, decoded);
-        printf("u: %u v: %u u':%d v':%d\n", u, v, x, y);
+void TestCheckOffset(FILE* offsetFile){
+    struct line {
+        uint32_t i;
+        uint32_t j;
+        uint64_t offset;
+    } buffer;
+
+    int k = 0;
+    int len = 0;
+    
+    for (int n = fread(&buffer, sizeof(buffer), 1, offsetFile); n; n = fread(&buffer, sizeof(buffer), 1, offsetFile)) {
+        if (k > 0) {
+            len = buffer.offset - len;
+        }
+        printf("block-%u-%d offset:%10lu len: %d\n", buffer.i, buffer.j, buffer.offset, len);
+        if (len > config.IOSIZE) {
+            printf("offset length should <= [%d]\n", config.IOSIZE);
+            assert(false);
+        }
+        len = buffer.offset;
+        k++;
     }
-    fclose(original);
-    fclose(decoded);
+
+    printf("✅ TestCheckOffset() Success\n");
+    fseek(offsetFile, 0, SEEK_SET);
 }
 
 int main() {
-    // showHeadOfOriginalFile();
-    // return 0;
-
     FILE* readRow = fopen("/home/inhpc/Documents/data/LiveJournal/row-compressed-varlen3", "rb");
     assert(readRow);
     FILE* readRowOffset = fopen("/home/inhpc/Documents/data/LiveJournal/row-offset-varlen3", "rb");
     assert(readRowOffset);
-    FILE* writeRow = fopen("/home/inhpc/Documents/data/LiveJournal/row-varlen3-decode", "wb");
-    assert(writeRow);
+
+    TestCheckOffset(readRowOffset);
 
     // initialize
     uint64_t offset;
@@ -96,12 +126,15 @@ int main() {
 
     // read
     uint64_t nextOffset;
-    // uint32_t nextU, nextV;
     int32_t decodedDeltaU, decodedDeltaV;
 
     uint64_t debugCounter = 0;
     uint8_t buffer[16];
     uint32_t decodedU = 0, decodedV = 0;
+
+    FILE* writeRow = fopen("/home/inhpc/Documents/data/LiveJournal/row-varlen3-decode", "wb");
+    assert(writeRow);
+
     while (fread(&unusedInfo, 8, 1, readRowOffset) > 0) {
         fread(&nextOffset, 8, 1, readRowOffset);
         decodedU = 0;
@@ -124,15 +157,12 @@ int main() {
         offset = nextOffset;
     }
 
-    printf("counter: %lu bytes", debugCounter);
-
-    // LiveJournal: 551950184
+    printf("counter: %lu bytes\n", debugCounter);
 
     fclose(readRow);
     fclose(readRowOffset);
     fclose(writeRow);
 
-test:
     FILE* groundTruth = fopen("/home/inhpc/Documents/data/LiveJournal/row", "rb");
     assert(groundTruth);
     FILE* decodedRow = fopen("/home/inhpc/Documents/data/LiveJournal/row-varlen3-decode", "rb");

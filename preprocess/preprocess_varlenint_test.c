@@ -1,7 +1,7 @@
 #include <assert.h>
-#include <stdio.h>
-#include <stdint.h>
 #include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
 
 #include "../config/config.h"
 
@@ -35,14 +35,26 @@ int decodeX(uint8_t* encoded, int32_t* decodedU, int32_t* decodedV) {
     return i;
 }
 
-void showHeadOfOriginalFile() {
-    FILE* original = fopen("/home/inhpc/Documents/data/LiveJournal/row", "rb");
-    assert(original);
-    uint32_t u, v = 52891;
-    for (int i = 0; v >= 52890; i++) {
-        fread(&u, 4, 1, original);
-        fread(&v, 4, 1, original);
-        printf("u: %u v: %u\n", u, v);
+void showHeadOfOriginalFile(FILE* groundTruth, FILE* decodeFile) {
+    uint32_t u, v;
+    uint32_t x, y;
+    int n;
+    int maxIncorrect = 10;
+    for (int i = 0; ; i++) {
+        n = fread(&u, 4, 1, groundTruth);
+        if(n == 0) break;
+        n = fread(&v, 4, 1, groundTruth);
+        if(n == 0) break;
+        n = fread(&x, 4, 1, decodeFile);
+        if(n == 0) break;
+        n = fread(&y, 4, 1, decodeFile);
+        if(n == 0) break;
+
+        if(u != x || v != y){
+            printf("u: %u v: %u u':%d v':%d\n", u, v, x, y);
+            maxIncorrect--;
+        }
+        if(maxIncorrect == 0) break;
     }
 }
 
@@ -69,10 +81,39 @@ void TestIsDecodedFileEqualToOriginalFile(FILE* groundTruth, FILE* decodeFile) {
     }
     if (incorrect) {
         printf("TestIsDecodedFileEqualToOriginalFile() Fail\n");
+        showHeadOfOriginalFile(groundTruth, decodeFile);
         assert(false);
     } else {
         printf("✅ TestIsDecodedFileEqualToOriginalFile() Success\n");
     }
+}
+
+void TestCheckOffset(FILE* offsetFile) {
+    struct line {
+        uint32_t i;
+        uint32_t j;
+        uint64_t offset;
+        uint32_t u;
+        uint32_t v;
+    } buffer;
+
+    int k = 0;
+    int len = 0;
+    for (int n = fread(&buffer, sizeof(buffer), 1, offsetFile); n; n = fread(&buffer, sizeof(buffer), 1, offsetFile)) {
+        if (k > 0) {
+            len = buffer.offset - len;
+        }
+        printf("block-%u-%d offset:%10lu len: %d u:%u v:%u\n", buffer.i, buffer.j, buffer.offset, len, buffer.u, buffer.v);
+        if (len > config.IOSIZE) {
+            printf("offset length should <= [%d]\n", config.IOSIZE);
+            assert(false);
+        }
+        len = buffer.offset;
+        k++;
+    }
+
+    printf("✅ TestCheckOffset() Success\n");
+    fseek(offsetFile, 0, SEEK_SET);
 }
 
 int main() {
@@ -80,8 +121,8 @@ int main() {
     assert(readRow);
     FILE* readRowOffset = fopen("/home/inhpc/Documents/data/LiveJournal/col-offset-varlen", "rb");
     assert(readRowOffset);
-    FILE* writeRow = fopen("/home/inhpc/Documents/data/LiveJournal/col-varlenint-decode", "wb");
-    assert(writeRow);
+
+    TestCheckOffset(readRowOffset);
 
     // initialize
     uint64_t offset;
@@ -106,6 +147,10 @@ int main() {
 
     uint64_t debugCounter = 0;
     uint8_t buffer[16];
+
+    FILE* writeRow = fopen("/home/inhpc/Documents/data/LiveJournal/col-varlenint-decode", "wb");
+    assert(writeRow);
+
     while (fread(&unusedInfo, 8, 1, readRowOffset) > 0) {
         fread(&nextOffset, 8, 1, readRowOffset);
         fread(&nextU, 4, 1, readRowOffset);
@@ -115,7 +160,7 @@ int main() {
         // fwrite(&startV, 4, 1, writeRow);
         // debugCounter += 8;
 
-        printf("offset: %llu nextoffset: %llu\n", offset, nextOffset);
+        printf("offset: %lu nextoffset: %lu\n", offset, nextOffset);
         for (uint64_t i = offset; i < nextOffset;) {
             int n = fread(buffer, 1, 16, readRow);
             int m = decodeX(buffer, &decodedDeltaU, &decodedDeltaV);
@@ -134,7 +179,7 @@ int main() {
         startV = nextV;
     }
 
-    printf("counter: %llu bytes", debugCounter);
+    printf("counter: %lu bytes\n", debugCounter);
 
     // LiveJournal: 551950184
 
@@ -142,7 +187,6 @@ int main() {
     fclose(readRowOffset);
     fclose(writeRow);
 
-test:
     FILE* groundTruth = fopen("/home/inhpc/Documents/data/LiveJournal/column", "rb");
     assert(groundTruth);
     FILE* decodedRow = fopen("/home/inhpc/Documents/data/LiveJournal/col-varlenint-decode", "rb");
