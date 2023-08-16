@@ -25,6 +25,7 @@ typedef enum {
     Compress_VarLen,
     Compress_VarLen2,
     Compress_VarLen3,
+    Compress_Simple8b,
 } CompressScheme;
 
 typedef struct {
@@ -331,25 +332,10 @@ static inline OffsetQueue* getOffsetVarLenIntVer(const Graph* restrict g, Orient
     return queue;
 }
 
-static inline OffsetQueue* getOffsetVarLenIntVer2(const Graph* restrict g, Orient orientation) {
-    char* input = calloc(strlen(g->dataDirectory) + 32, sizeof(char));
-    strcpy(input, g->dataDirectory);
-    switch (orientation) {
-        case DestinationOrient:
-            strcat(input, "col-offset-varlen2");
-            break;
-        case SourceOrient:
-            strcat(input, "row-offset-varlen2");
-            break;
-        default:
-            fprintf(stderr, "orientation error");
-            exit(EXIT_FAILURE);
-    }
-
+static inline OffsetQueue* getOffsetByGivenFilename(const Graph* restrict g, const char* restrict offsetFilename) {
     // read offset file
-    FILE* f = fopen(input, "rb");
+    FILE* f = fopen(offsetFilename, "rb");
     assert(f);
-    free(input);
 
     // [4-byte row] [4-byte column] [8-byte offset]
     struct {
@@ -385,6 +371,25 @@ static inline OffsetQueue* getOffsetVarLenIntVer2(const Graph* restrict g, Orien
     return queue;
 }
 
+static inline OffsetQueue* getOffsetVarLenIntVer2(const Graph* restrict g, Orient orientation) {
+    char* input = calloc(strlen(g->dataDirectory) + 32, sizeof(char));
+    strcpy(input, g->dataDirectory);
+    switch (orientation) {
+        case DestinationOrient:
+            strcat(input, "col-offset-varlen2");
+            break;
+        case SourceOrient:
+            strcat(input, "row-offset-varlen2");
+            break;
+        default:
+            fprintf(stderr, "orientation error");
+            exit(EXIT_FAILURE);
+    }
+    OffsetQueue* queue = getOffsetByGivenFilename(g, input);
+    free(input);
+    return queue;
+}
+
 static inline OffsetQueue* getOffsetVarLenIntVer3(const Graph* restrict g, Orient orientation) {
     char* input = calloc(strlen(g->dataDirectory) + 32, sizeof(char));
     strcpy(input, g->dataDirectory);
@@ -399,43 +404,27 @@ static inline OffsetQueue* getOffsetVarLenIntVer3(const Graph* restrict g, Orien
             fprintf(stderr, "orientation error");
             exit(EXIT_FAILURE);
     }
-
-    // read offset file
-    FILE* f = fopen(input, "rb");
-    assert(f);
+    OffsetQueue* queue = getOffsetByGivenFilename(g, input);
     free(input);
+    return queue;
+}
 
-    // [4-byte row] [4-byte column] [8-byte offset]
-    struct {
-        uint32_t rowID;
-        uint32_t colID;
-        uint64_t offset;
-    } buffer;
-
-    // initialize queue
-    OffsetQueue* queue = NewOffsetQueue();
-
-    int k = 0;
-    Offset* previousOff = NULL;
-    for (int n = fread(&buffer, sizeof(buffer), 1, f); n; n = fread(&buffer, sizeof(buffer), 1, f)) {
-        Offset* off = calloc(1, sizeof(Offset));
-        off->offset = buffer.offset;
-        // count length after reading off->length =
-        off->mainAxis = buffer.rowID;
-        off->crossAxis = buffer.colID;
-        off->offsetID = k;
-        offsetQueue_Enqueue(queue, off);
-
-        if (k > 0) {
-            previousOff->length = off->offset - previousOff->offset;
-        }
-
-        previousOff = off;
-        k++;
+static inline OffsetQueue* getOffsetSimple8b(const Graph* restrict g, Orient orientation) {
+    char* input = calloc(strlen(g->dataDirectory) + 32, sizeof(char));
+    strcpy(input, g->dataDirectory);
+    switch (orientation) {
+        case DestinationOrient:
+            strcat(input, "col-offset-simple8b");
+            break;
+        case SourceOrient:
+            strcat(input, "row-offset-simple8b");
+            break;
+        default:
+            fprintf(stderr, "orientation error");
+            exit(EXIT_FAILURE);
     }
-    offsetQueue_Dequeue(queue);
-
-    fclose(f);
+    OffsetQueue* queue = getOffsetByGivenFilename(g, input);
+    free(input);
     return queue;
 }
 
@@ -455,6 +444,9 @@ extern inline void graph_PreProcessForEachGrid(Graph* restrict g, Orient orienta
             break;
         case Compress_VarLen3:
             g->offsets = getOffsetVarLenIntVer3(g, orientation);
+            break;
+        case Compress_Simple8b:
+            g->offsets = getOffsetSimple8b(g, orientation);
             break;
         default:
             assert(false);
@@ -529,6 +521,17 @@ extern inline void graph_PreProcessForEachGrid(Graph* restrict g, Orient orienta
             default:
                 assert(false);
         }
+    } else if (g->compressScheme == Compress_Simple8b) {
+        switch (orientation) {
+            case DestinationOrient:
+                strcat(input, "col-compressed-simple8b");
+                break;
+            case SourceOrient:
+                strcat(input, "row-compressed-simple8b");
+                break;
+            default:
+                assert(false);
+        }
     } else {
         assert(false);
     }
@@ -571,6 +574,7 @@ extern inline void graph_ForEachGrid(const Graph* restrict g, const Orient orien
             case Compress_VarLen:
             case Compress_VarLen2:
             case Compress_VarLen3:
+            case Compress_Simple8b:
                 pthread_create(g->threadList + i, NULL, forEachGridRawVer, _channel);
                 break;
             default:
