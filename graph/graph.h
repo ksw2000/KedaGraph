@@ -26,6 +26,7 @@ typedef enum {
     Compress_VarLen2,
     Compress_VarLen3,
     Compress_Simple8b,
+    Compress_Simple8b2,
 } CompressScheme;
 
 typedef struct {
@@ -428,6 +429,25 @@ static inline OffsetQueue* getOffsetSimple8b(const Graph* restrict g, Orient ori
     return queue;
 }
 
+static inline OffsetQueue* getOffsetSimple8b2(const Graph* restrict g, Orient orientation) {
+    char* input = calloc(strlen(g->dataDirectory) + 32, sizeof(char));
+    strcpy(input, g->dataDirectory);
+    switch (orientation) {
+        case DestinationOrient:
+            strcat(input, "col-offset-simple8b2");
+            break;
+        case SourceOrient:
+            strcat(input, "row-offset-simple8b2");
+            break;
+        default:
+            fprintf(stderr, "orientation error");
+            exit(EXIT_FAILURE);
+    }
+    OffsetQueue* queue = getOffsetByGivenFilename(g, input);
+    free(input);
+    return queue;
+}
+
 extern inline void graph_PreProcessForEachGrid(Graph* restrict g, Orient orientation, uint32_t threads) {
     switch (g->compressScheme) {
         case Compress_None:
@@ -447,6 +467,9 @@ extern inline void graph_PreProcessForEachGrid(Graph* restrict g, Orient orienta
             break;
         case Compress_Simple8b:
             g->offsets = getOffsetSimple8b(g, orientation);
+            break;
+        case Compress_Simple8b2:
+            g->offsets = getOffsetSimple8b2(g, orientation);
             break;
         default:
             assert(false);
@@ -532,6 +555,17 @@ extern inline void graph_PreProcessForEachGrid(Graph* restrict g, Orient orienta
             default:
                 assert(false);
         }
+    } else if (g->compressScheme == Compress_Simple8b2) {
+        switch (orientation) {
+            case DestinationOrient:
+                strcat(input, "col-compressed-simple8b2");
+                break;
+            case SourceOrient:
+                strcat(input, "row-compressed-simple8b2");
+                break;
+            default:
+                assert(false);
+        }
     } else {
         assert(false);
     }
@@ -575,6 +609,7 @@ extern inline void graph_ForEachGrid(const Graph* restrict g, const Orient orien
             case Compress_VarLen2:
             case Compress_VarLen3:
             case Compress_Simple8b:
+            case Compress_Simple8b2:
                 pthread_create(g->threadList + i, NULL, forEachGridRawVer, _channel);
                 break;
             default:
