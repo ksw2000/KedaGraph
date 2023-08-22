@@ -5,7 +5,7 @@
 #include <stdlib.h>
 
 #include "../config/config.h"
-#include "../simple8b/encoding.h"
+#include "../simple8b/decoding32.h"
 
 typedef struct {
     uint32_t U;
@@ -41,7 +41,8 @@ void TestIsDecodedFileEqualToOriginalFile(FILE* groundTruth, FILE* decodeFile) {
     int incorrect = 0;
     int line = 0;
     for (int n = fread(&buffer, 8, 1, groundTruth); n > 0; n = fread(&buffer, 8, 1, groundTruth)) {
-        fread(&buffer2, 8, 1, decodeFile);
+        int m = fread(&buffer2, 8, 1, decodeFile);
+        assert(m != 0);
         if (buffer.U != buffer2.U || buffer.V != buffer2.V) {
             printf("(%x, %x) (%x, %x) line:%d\n", buffer.U, buffer.V, buffer2.U, buffer2.V, line);
             incorrect++;
@@ -59,79 +60,6 @@ void TestIsDecodedFileEqualToOriginalFile(FILE* groundTruth, FILE* decodeFile) {
         printf("✅ TestIsDecodedFileEqualToOriginalFile() Success\n");
     }
 }
-
-struct line {
-    uint32_t i;
-    uint32_t j;
-    uint64_t startOffset;
-    // uint64_t endOffset;
-    // uint32_t atLeastCompressedEdge;
-} buffer, buffer2;
-
-struct queue {
-    int head;
-    int len;
-    int cap;
-    uint32_t* list;
-};
-
-static inline struct queue* NewQueue(int lnCap) {
-    struct queue* q = malloc(sizeof(struct queue));
-    q->head = 0;
-    q->len = 0;
-    q->cap = 1 << lnCap;
-    q->list = calloc(1 << lnCap, sizeof(uint32_t));
-    return q;
-}
-
-static inline void ResetQueue(struct queue* restrict q){
-    q->head = 0;
-    q->len = 0;
-}
-
-static inline void Enqueue(struct queue* restrict q, uint32_t el) {
-    if (q->len == q->cap) {
-        // enlarge
-        uint32_t* newList = calloc(q->cap << 1, sizeof(uint32_t));
-        for (int i = 0; i < q->len; q++) {
-            newList[i] = q->list[(q->head + i) & (q->cap - 1)];
-        }
-        free(q->list);
-        q->list = newList;
-        q->cap = q->cap << 1;
-        q->head = 0;
-    }
-    q->list[(q->head + q->len) & (q->cap - 1)] = el;
-    q->len++;
-}
-
-static inline uint32_t Dequeue(struct queue* restrict q) {
-    uint32_t ret = q->list[q->head];
-    q->len--;
-    q->head = (q->head + 1) & (q->cap - 1);
-    return ret;
-}
-
-static inline int LenOfQueue(const struct queue* restrict q) {
-    return q->len;
-}
-
-static inline int min(int a, int b) {
-    return a < b ? a : b;
-}
-
-// void TestCheckOffset(FILE* offsetFile) {
-//     uint64_t edges = 0;
-//     for (int n = fread(&buffer, sizeof(buffer), 1, offsetFile); n; n = fread(&buffer, sizeof(buffer), 1, offsetFile)) {
-//         printf("block-%u-%u startOffset:%10lu endOffset:%10lu edge:%8u\n", buffer.i, buffer.j, buffer.startOffset, buffer.endOffset, buffer.atLeastCompressedEdge);
-//         assert(buffer.endOffset - buffer.startOffset <= config.IOSIZE);
-//         edges += buffer.atLeastCompressedEdge;
-//     }
-//     printf("edges: %lu (%ld)", edges, edges - 68993773);
-
-//     printf("✅ TestCheckOffset() Success\n");
-//     fseek(offsetFile, 0, SEEK_SET);
-// }
 
 void TestCheckOffset(FILE* offsetFile) {
     struct line {
@@ -174,57 +102,88 @@ int main() {
     TestCheckOffset(readRowOffset);
 
     // initialize
-    uint64_t decodedReceiver[240];
+    uint32_t decodedReceiver[240];
     uint64_t debugCounter = 0;
     uint64_t* readBuffer = calloc(config.IOSIZE / 8, sizeof(uint64_t));
 
     FILE* writeRow = fopen(writeDecodedFilename, "wb");
     assert(writeRow);
 
-    struct queue* queueU = NewQueue(10);
-    struct queue* queueV = NewQueue(10);
-    
+    uint32_t waitQueue[240];
+    int waitQueueLen = 0;
+    int waitQueueLeft = 0;
+
+    uint32_t* uList;
+    uint32_t* vList;
+
+    struct line {
+        uint32_t i;
+        uint32_t j;
+        uint64_t offset;
+    } buffer;
+
     int n = fread(&buffer, sizeof(buffer), 1, readRowOffset);
     assert(n);
 
-    uint64_t offset = buffer.startOffset;
-    uint64_t nextOffset; 
-    while(fread(&buffer, sizeof(buffer), 1, readRowOffset)) {
-        nextOffset = buffer.startOffset;
+    uint64_t offset = buffer.offset;
+    uint64_t nextOffset;
+    while (fread(&buffer, sizeof(buffer), 1, readRowOffset)) {
+        nextOffset = buffer.offset;
 
         int unpackedU = 0;
         int unpackedV = 0;
         uint32_t decodedU = 0;
         uint32_t decodedV = 0;
-        ResetQueue(queueU);
-        ResetQueue(queueV);
-        // uint64_t i = buffer.startOffset;
+    
+        // clear queue while reading the new offset before decoding each edge
+        waitQueueLeft = 0;
+        waitQueueLen = 0;
+
         uint64_t len = nextOffset - offset;  // unit: byes
-        // uint32_t k = buffer.atLeastCompressedEdge;
+
         fseek(readRow, offset, SEEK_SET);
-        int check = fread(readBuffer, sizeof(uint64_t), len / 8, readRow);
-        assert(check == len / 8);
-        for (int i = 0; i < len/8; i++) {
-            // when unpackedU <= unpackedV, unpackedU
+        
+        int checkLen = fread(readBuffer, sizeof(uint64_t), len / 8, readRow);
+        assert(checkLen == len / 8);
+
+        for (int i = 0; i < len / 8; i++) {
             int unpacked = Simple8bDecode(decodedReceiver, readBuffer[i]);
-            if (unpackedU <= unpackedV) {
-                unpackedU += unpacked;
-                for (int j = 0; j < unpacked; j++) {
-                    Enqueue(queueU, decodedReceiver[j]);
-                }
+
+            if (unpackedU == 0) {
+                unpackedU = unpacked;
+                uList = decodedReceiver;
+                vList = waitQueue + waitQueueLeft;
             } else {
-                unpackedV += unpacked;
-                for (int j = 0; j < unpacked; j++) {
-                    Enqueue(queueV, decodedReceiver[j]);
-                }
+                unpackedV = unpacked;
+                uList = waitQueue + waitQueueLeft;
+                vList = decodedReceiver;
             }
-            int available = min(LenOfQueue(queueU), LenOfQueue(queueV));
-            for (int j = 0; j < available; j++) {
-                decodedU = Dequeue(queueU) ^ decodedU;
-                decodedV = Dequeue(queueV) ^ decodedV;
+            int minOfUnpackedUAndV = unpackedU < unpackedV ? unpackedU : unpackedV;
+
+            for (int j = 0; j < minOfUnpackedUAndV; j++) {
+                decodedU = uList[j] ^ decodedU;
+                decodedV = vList[j] ^ decodedV;
                 fwrite(&decodedU, sizeof(decodedU), 1, writeRow);
                 fwrite(&decodedV, sizeof(decodedV), 1, writeRow);
                 debugCounter += 8;
+            }
+
+            unpackedU -= minOfUnpackedUAndV;
+            unpackedV -= minOfUnpackedUAndV;
+            waitQueueLen -= minOfUnpackedUAndV;
+            waitQueueLeft += minOfUnpackedUAndV;
+            unpacked -= minOfUnpackedUAndV;
+
+            // 如同前面所述
+            // enqueue 後一定是發生在 dequeue 到 empty 才會觸發下一次 enqueue
+            if (waitQueueLen == 0) {
+                for (int j = 0; j < unpacked; j++) {
+                    // wq[wqLeft + wqLen] = decodedReceiver[minOfUnpackedUAndV + j];
+                    // 當能觸發該 for 迴圈時 wqLeft 必定為 0
+                    waitQueue[j] = decodedReceiver[minOfUnpackedUAndV + j];
+                }
+                waitQueueLeft = 0;
+                waitQueueLen += unpacked;
             }
         }
         offset = nextOffset;
