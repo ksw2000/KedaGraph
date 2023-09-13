@@ -10,13 +10,14 @@
 
 #include "../bitmap/bitmap.h"
 #include "../config/config.h"
+#include "../simple8b/decoding32.h"
 #include "../util/util.h"
 #include "../vector/vector.h"
 #include "offset.h"
 
 typedef struct {
-    const uint32_t U;
-    const uint32_t V;
+    uint32_t U;
+    uint32_t V;
 } Edge;
 
 typedef enum {
@@ -44,7 +45,7 @@ typedef struct {
     char* baseFilename;
 } Graph;
 
-typedef enum {
+typedef enum orientation {
     SourceOrient,
     DestinationOrient,
 } Orient;
@@ -471,8 +472,8 @@ extern inline void graph_PreProcessForEachGrid(Graph* restrict g, Orient orienta
     return;
 }
 
-void* forEachGrid(void* args);
-void* forEachGridRawVer(void* args);
+void* forEachGrid(void*);
+void* forEachGridRawVer(void*);
 
 typedef struct {
     int tid;
@@ -545,8 +546,87 @@ void* forEachGridRawVer(void* _channel) {
     return NULL;
 }
 
+void simple8bDecodeEdgeStream(const uint64_t* compressedEdgeList, int compressedEdgeListLen,
+                              void (*fe)(const Edge* eList, int eLen, const void* channel), const void* channel) {
+    uint32_t u = 0;
+    uint32_t v = 0;
+    int unpackedU = 0;
+    int unpackedV = 0;
+
+    // 這裡的 queue 不會可能會超過 240
+    // 且 enqueue 後一定會 dequeue 到 empty 才會觸發下一次 enqueue
+    uint32_t decodedReceiver[256];
+    uint32_t wq[256];
+    int wqLeft = 0;
+    int wqLen = 0;
+    uint32_t* uList;
+    uint32_t* vList;
+
+    const int eCap = 2048;
+    Edge eList[eCap];// = calloc(1024, sizeof(Edge));
+    int eLen = 0;
+
+    for (uint64_t i = 0; i < compressedEdgeListLen; i++) {
+        int unpacked = Simple8bDecode(decodedReceiver, compressedEdgeList[i]);
+        if (unpackedU == 0) {
+            unpackedU = unpacked;
+            uList = decodedReceiver;
+            vList = wq + wqLeft;
+        } else {
+            unpackedV = unpacked;
+            uList = wq + wqLeft;
+            vList = decodedReceiver;
+        }
+        int minOfUnpackedUAndV = unpackedU < unpackedV ? unpackedU : unpackedV;
+
+        for (int j = 0; j < minOfUnpackedUAndV; j++) {
+            u = uList[j] ^ u;
+            v = vList[j] ^ v;
+
+            eList[eLen].U = u;
+            eList[eLen].V = v;
+            eLen++;
+
+            if (eLen == eCap) {
+                fe(eList, eLen, channel);
+                eLen = 0;
+            }
+        }
+        unpackedU -= minOfUnpackedUAndV;
+        unpackedV -= minOfUnpackedUAndV;
+        wqLen -= minOfUnpackedUAndV;
+        wqLeft += minOfUnpackedUAndV;
+        unpacked -= minOfUnpackedUAndV;
+
+        // 如同前面所述
+        // enqueue 後一定是發生在 dequeue 到 empty 才會觸發下一次 enqueue
+        if (wqLen == 0) {
+            for (int j = 0; j < unpacked; j++) {
+                // wq[wqLeft + wqLen] = decodedReceiver[minOfUnpackedUAndV + j];
+                // 當能觸發該 for 迴圈時 wqLeft 必定為 0
+                wq[j] = decodedReceiver[minOfUnpackedUAndV + j];
+            }
+            wqLeft = 0;
+            wqLen += unpacked;
+        }
+    }
+
+    if (eLen) {
+        fe(eList, eLen, channel);
+        eLen = 0;
+    }
+    // free(eList);
+}
+
 extern inline void graph_PostProcessForEachGrid(const Graph* restrict g) {
     free(g->bufferInHeap);
     free(g->threadList);
     close(g->fd);
 }
+
+// vertex-centric processing
+// extern inline void graph_ForEachVertices(const Graph* restrict g, const Orient orientation, const void* channel,
+//                                      bool scheduler(const Offset* off, const void* channel),
+//                                      void fg(const Offset* off, const void* edgeList, int edgeListLen, const void* channel)) {
+
+// }
