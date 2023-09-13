@@ -11,21 +11,35 @@ const char* Twitter2010HDD = "/mnt/7AE2D5D5E2D595AB/data/Twitter2010/";
 
 typedef struct {
     Graph* graph;
-    int* activity;
-    Vector* label;
-    Bitmap* activitiesReader;
-    Bitmap* activitiesWriter;
+    int* restrict activity;
+    Vector* restrict label;
+    Bitmap* restrict activitiesReader;
+    Bitmap* restrict activitiesWriter;
 } WCCChannel;
 
-inline bool scheduler(const Offset* restrict off, const void* restrict channel);
-inline void fg(const Offset* off, const void* rawEdgeList, int edgeListLen, const void* channel);
-void TestPropagationBasedWCC();
-
-int main() {
-    TestPropagationBasedWCC();
+extern inline bool scheduler(const Offset* restrict off, const void* restrict channel) {
+    return bitmap_Get(((WCCChannel*)channel)->activitiesReader, off->crossAxis) != 0;
 }
 
-void TestPropagationBasedWCC() {
+static inline void fe(const Edge* eList, int eLen, const void* channel) {
+    const WCCChannel* ch = channel;
+    for (int i = 0; i < eLen; i++) {
+        const Edge e = eList[i];
+        const uint32_t labelU = vector_GetUint32(ch->label, e.U);
+        const uint32_t labelV = vector_GetUint32(ch->label, e.V);
+        if (labelU < labelV) {
+            vector_AtomicSetUint32(ch->label, e.V, labelU);
+            *(ch->activity) = *(ch->activity) + 1;
+            bitmap_Set(ch->activitiesWriter, graph_GetPartitionID(ch->graph, e.V));
+        }
+    }
+}
+
+extern inline void fg(const Offset* off, const void* rawEdgeList, int rawEdgeListLen, const void* channel) {
+    simple8bDecodeEdgeStream((uint64_t*)rawEdgeList, rawEdgeListLen >> 3, fe, channel);
+};
+
+int main() {
     Graph* g = NewGraph(Twitter2010, Compress_Simple8b2);
     char* labelDir = calloc(strlen(Twitter2010) + 64, sizeof(char));
     strcat(labelDir, "label.simple8b2.cgraph");
@@ -39,8 +53,8 @@ void TestPropagationBasedWCC() {
 
     // initialize
     double start = time_Now();
+
     graph_PreProcessForEachGrid(g, DestinationOrient, 8);
-    // return;
     int activity = g->Vertices;
     int iteration = 0;
     WCCChannel channel = {
@@ -77,76 +91,4 @@ void TestPropagationBasedWCC() {
     // LiveJournal  397380
     // Twitter2010 6271207
     printf("bitmap counter wcc: %d took: %fs\n", bitmap_GetSetBits(counter), took);
-}
-
-extern inline void fg(const Offset* off, const void* rawEdgeList, int edgeListLen, const void* channel) {
-    WCCChannel* ch = (WCCChannel*)channel;
-
-    const uint64_t* compressedEdgeList = rawEdgeList;
-    edgeListLen = edgeListLen >> 3;
-
-    uint32_t u = 0;
-    uint32_t v = 0;
-    int unpackedU = 0;
-    int unpackedV = 0;
-
-    // 這裡的 queue 不會可能會超過 240
-    // 且 enqueue 後一定會 dequeue 到 empty 才會觸發下一次 enqueue
-
-    // uint32_t decodedReceiver[240];
-    // uint32_t wq[240];
-    uint32_t decodedReceiver[256];
-    uint32_t wq[256];
-    int wqLeft = 0;
-    int wqLen = 0;
-    uint32_t* uList;
-    uint32_t* vList;
-
-    for (uint64_t i = 0; i < edgeListLen; i++) {
-        int unpacked = Simple8bDecode(decodedReceiver, compressedEdgeList[i]);
-        if (unpackedU == 0) {
-            unpackedU = unpacked;
-            uList = decodedReceiver;
-            vList = wq + wqLeft;
-        } else {
-            unpackedV = unpacked;
-            uList = wq + wqLeft;
-            vList = decodedReceiver;
-        }
-        int minOfUnpackedUAndV = unpackedU < unpackedV ? unpackedU : unpackedV;
-
-        for (int j = 0; j < minOfUnpackedUAndV; j++) {
-            u = uList[j] ^ u;
-            v = vList[j] ^ v;
-
-            uint32_t labelU = vector_GetUint32(ch->label, u);
-            uint32_t labelV = vector_GetUint32(ch->label, v);
-            if (labelU < labelV) {
-                vector_AtomicSetUint32(ch->label, v, labelU);
-                *(ch->activity) = *(ch->activity) + 1;
-                bitmap_Set(ch->activitiesWriter, graph_GetPartitionID(ch->graph, v));
-            }
-        }
-        unpackedU -= minOfUnpackedUAndV;
-        unpackedV -= minOfUnpackedUAndV;
-        wqLen -= minOfUnpackedUAndV;
-        wqLeft += minOfUnpackedUAndV;
-        unpacked -= minOfUnpackedUAndV;
-
-        // 如同前面所述
-        // enqueue 後一定是發生在 dequeue 到 empty 才會觸發下一次 enqueue
-        if (wqLen == 0) {
-            for (int j = 0; j < unpacked; j++) {
-                // wq[wqLeft + wqLen] = decodedReceiver[minOfUnpackedUAndV + j];
-                // 當能觸發該 for 迴圈時 wqLeft 必定為 0
-                wq[j] = decodedReceiver[minOfUnpackedUAndV + j];
-            }
-            wqLeft = 0;
-            wqLen += unpacked;
-        }
-    }
-}
-
-extern inline bool scheduler(const Offset* restrict off, const void* restrict channel) {
-    return bitmap_Get(((WCCChannel*)channel)->activitiesReader, off->crossAxis) != 0;
 }
