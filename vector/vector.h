@@ -2,11 +2,11 @@
 
 #include <assert.h>
 #include <fcntl.h>  // open()
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <stdint.h>
-#include <stdbool.h>
 #include <sys/mman.h>  // mmap()
 #include <unistd.h>    // write()
 
@@ -21,7 +21,7 @@ typedef struct {
     void* data;
 } Vector;
 
-Vector* NewVector(const char* filename, bool inMemory, size_t len, size_t unit) {
+Vector* NewVector(const char* restrict filename, bool inMemory, size_t len, size_t unit) {
     Vector* vec = calloc(1, sizeof(Vector));
     vec->len = len;
     vec->unit = unit;
@@ -31,7 +31,7 @@ Vector* NewVector(const char* filename, bool inMemory, size_t len, size_t unit) 
     return vec;
 }
 
-static void vector_padding0(const Vector* vec) {
+static void vector_mmapPadding0(const Vector* vec) {
     size_t size = vec->len * vec->unit;
     char* buffer = calloc(config.PAGESIZE, sizeof(char));
     for (int i = size / config.PAGESIZE; i >= 0; i--) {
@@ -46,12 +46,12 @@ static void vector_padding0(const Vector* vec) {
 extern inline void vector_Open(Vector* vec) {
     if (!vec->inMemory) {
         // -1 is returned if error
-        vec->fd = open(vec->filename, /*O_CREAT |*/ O_RDWR /*| O_TRUNC*/, 0644);
+        vec->fd = open(vec->filename, O_CREAT | O_RDWR | O_TRUNC, 0666);
         if (vec->fd == -1) {
             perror("open");
             exit(EXIT_FAILURE);
         }
-        vector_padding0(vec);
+        vector_mmapPadding0(vec);
         vec->data = mmap(NULL, vec->len * vec->unit, PROT_READ | PROT_WRITE, MAP_SHARED, vec->fd, 0);
         assert(vec->data != MAP_FAILED);
     } else {
@@ -69,50 +69,68 @@ extern inline void vector_Close(Vector* vec) {
     vec->data = NULL;
 }
 
+// used when inMemory mode
+extern inline void vector_InMemoryToMMapFile(Vector* vec) {
+    if (!vec->inMemory) return;
+    vec->fd = open(vec->filename, O_CREAT | O_RDWR, 0666);
+    assert(vec->fd != -1);
+    ssize_t n = write(vec->fd, vec->data, vec->len * vec->unit);
+    assert(n == vec->len * vec->unit);
+    close(vec->fd);
+}
+
 extern inline void vector_AtomicAddUint32(Vector* vec, int index, uint32_t adder) {
     __atomic_fetch_add_4((uint32_t*)vec->data + index, adder, __ATOMIC_SEQ_CST);
 }
 
-extern inline void vector_AtomicAddFloat32(Vector* vec, int index, float adder){
-    volatile float newV, oldV;
-    do{
-        oldV = *((float*)vec->data + index);
-        newV = oldV + adder;
-    }while(!__sync_bool_compare_and_swap_4((float*)vec->data + index, oldV, newV));
+extern inline void vector_AtomicAddFloat32(Vector* vec, int index, float adder) {
+    // It is vital to add `volatile` before `newV`
+    volatile union {
+        uint32_t u32;
+        float f32;
+    } newV, oldV;
+    do {
+        oldV.f32 = ((float*)vec->data)[index];
+        newV.f32 = oldV.f32 + adder;
+    } while (!__sync_bool_compare_and_swap_4((uint32_t*)vec->data + index, oldV.u32, newV.u32));
+}
+
+extern inline void vector_SetUint32(Vector* vec, uint32_t index, uint32_t setter) {
+    memcpy(vec->data + index * vec->unit, &setter, 4);
+}
+
+extern inline void vector_SetFloat32(Vector* vec, uint32_t index, float setter) {
+    memcpy(vec->data + index * vec->unit, &setter, 4);
 }
 
 extern inline void vector_AtomicSetUint32(Vector* vec, uint32_t index, uint32_t setter) {
-    while(!__sync_bool_compare_and_swap_4((uint32_t*)vec->data + index, ((uint32_t*)vec->data)[index], setter));
-}
-
-extern inline void vector_setUint32(Vector* vec, uint32_t index, uint32_t setter) {
-    memcpy(vec->data + index, &setter, 4);
-}
-
-extern inline void vector_setFloat32(Vector* vec, uint32_t index, uint64_t setter) {
-    memcpy(vec->data + index, &setter, 4);
+    while (!__sync_bool_compare_and_swap_4((uint32_t*)vec->data + index, ((uint32_t*)vec->data)[index], setter))
+        ;
 }
 
 extern inline void vector_AtomicSetFloat32(Vector* vec, uint32_t index, float setterF) {
-    uint32_t setter;
-    do{
-        memcpy(&setter, &setterF, 4);
-    }while (__sync_bool_compare_and_swap_4((uint32_t*)vec->data + index, ((uint32_t*)vec->data)[index], setter));
+    union {
+        uint32_t u32;
+        float f32;
+    } setter;
+    do {
+        setter.f32 = setterF;
+    } while (!__sync_bool_compare_and_swap_4((uint32_t*)vec->data + index, ((uint32_t*)vec->data)[index], setter.u32));
 }
 
-extern inline void vector_AtomicSetuint64_t(Vector* vec, uint32_t index, uint64_t setter) {
-    while(!__sync_bool_compare_and_swap_8((uint64_t*)vec->data + index, ((uint64_t*)vec->data)[index], setter));
+extern inline void vector_AtomicSetUint64(Vector* vec, uint32_t index, uint64_t setter) {
+    while (!__sync_bool_compare_and_swap_8((uint64_t*)vec->data + index, ((uint64_t*)vec->data)[index], setter))
+        ;
 }
 
 extern inline uint32_t vector_GetUint32(const Vector* vec, uint32_t index) {
-    // assert(index < vec->len);
     return ((uint32_t*)vec->data)[index];
 }
 
-extern inline float vector_GetFloat32(const Vector* vec, uint32_t index){
+extern inline float vector_GetFloat32(const Vector* vec, uint32_t index) {
     return ((float*)vec->data)[index];
 }
 
-extern inline uint64_t vector_Getuint64_t(const Vector* vec, uint32_t index) {
+extern inline uint64_t vector_GetUint64(const Vector* vec, uint32_t index) {
     return ((uint64_t*)vec->data)[index];
 }
