@@ -22,10 +22,7 @@ typedef struct {
 
 typedef enum {
     Compress_None,
-    Compress_VarLen,
-    Compress_VarLen2,
     Compress_VarLen3,
-    Compress_Simple8b,
     Compress_Simple8b2,
 } CompressScheme;
 
@@ -121,7 +118,7 @@ extern inline uint32_t graph_GetPartitionID(const Graph* restrict g, uint32_t ve
     return util_GetPartitionID(g->Vertices, g->Partitions, vertexID);
 }
 
-static inline OffsetQueue* getOffsetWithoutCompressed(const Graph* restrict g, Orient orientation) {
+static inline OffsetQueue* getOffset(const Graph* restrict g, Orient orientation, bool isSecondary) {
     char* input = calloc(strlen(g->dataDirectory) + 32, sizeof(char));
     strcpy(input, g->dataDirectory);
     switch (orientation) {
@@ -156,6 +153,7 @@ static inline OffsetQueue* getOffsetWithoutCompressed(const Graph* restrict g, O
     int k = 0;
     for (int i = 0; i < g->Partitions; i++) {
         for (int j = 0; j < g->Partitions; j++) {
+            if (isSecondary && i < j) continue;
             int64_t beginOffset = offsets[i * g->Partitions + j];
             if (beginOffset - offsetAccumulator >= config.PAGESIZE) {
                 offsetAccumulator = beginOffset / config.PAGESIZE * config.PAGESIZE;
@@ -191,85 +189,34 @@ static inline OffsetQueue* getOffsetWithoutCompressed(const Graph* restrict g, O
     return queue;
 }
 
-static inline OffsetQueue* getOffsetVarLenIntVer(const Graph* restrict g, Orient orientation) {
-    char* input = calloc(strlen(g->dataDirectory) + 32, sizeof(char));
-    strcpy(input, g->dataDirectory);
-    switch (orientation) {
-        case DestinationOrient:
-            strcat(input, "col-offset-varlen");
-            break;
-        case SourceOrient:
-            strcat(input, "row-offset-varlen");
-            break;
-        default:
-            fprintf(stderr, "orientation error");
-            exit(EXIT_FAILURE);
-    }
-
-    // read offset file
-    FILE* f = fopen(input, "rb");
-    assert(f);
-    free(input);
-
-    // [4-byte row] [4-byte column] [8-byte offset] [4-byte startU] [4-byte startV]
-    struct {
-        uint32_t rowID;
-        uint32_t colID;
-        uint64_t offset;
-        uint32_t startU;
-        uint32_t startV;
-    } buffer;
-
-    // initialize queue
-    OffsetQueue* queue = NewOffsetQueue();
-
-    int k = 0;
-    Offset* previousOff = NULL;
-    for (int n = fread(&buffer, sizeof(buffer), 1, f); n; n = fread(&buffer, sizeof(buffer), 1, f)) {
-        Offset* off = calloc(1, sizeof(Offset));
-        off->offset = buffer.offset;
-        // count length after reading off->length =
-        off->mainAxis = buffer.rowID;
-        off->crossAxis = buffer.colID;
-        off->offsetID = k;
-        offsetQueue_Enqueue(queue, off);
-
-        if (k > 0) {
-            previousOff->length = off->offset - previousOff->offset;
-        }
-
-        previousOff = off;
-        k++;
-    }
-    offsetQueue_Dequeue(queue);
-
-    fclose(f);
-    return queue;
-}
-
-static inline OffsetQueue* getOffsetByGivenFilename(const Graph* restrict g, const char* restrict offsetFilename) {
+static inline OffsetQueue* getOffsetByGivenFilename(const Graph* restrict g, const char* restrict offsetFilename, bool isDestinationOriented, bool isSecondary) {
     // read offset file
     FILE* f = fopen(offsetFilename, "rb");
     assert(f);
 
     // [4-byte row] [4-byte column] [8-byte offset]
     struct {
-        uint32_t rowID;
-        uint32_t colID;
+        uint32_t mainAxis;
+        uint32_t crossAxis;
         uint64_t offset;
     } buffer;
 
     // initialize queue
     OffsetQueue* queue = NewOffsetQueue();
 
+    // NOT SUPPORT
+    assert(!(!isDestinationOriented && isSecondary));
+
     int k = 0;
     Offset* previousOff = NULL;
     for (int n = fread(&buffer, sizeof(buffer), 1, f); n; n = fread(&buffer, sizeof(buffer), 1, f)) {
+        if (isSecondary && buffer.mainAxis < buffer.crossAxis) {
+            continue;
+        }
         Offset* off = calloc(1, sizeof(Offset));
         off->offset = buffer.offset;
-        // count length after reading off->length =
-        off->mainAxis = buffer.rowID;
-        off->crossAxis = buffer.colID;
+        off->mainAxis = buffer.mainAxis;
+        off->crossAxis = buffer.crossAxis;
         off->offsetID = k;
         offsetQueue_Enqueue(queue, off);
 
@@ -286,101 +233,60 @@ static inline OffsetQueue* getOffsetByGivenFilename(const Graph* restrict g, con
     return queue;
 }
 
-static inline OffsetQueue* getOffsetVarLenIntVer2(const Graph* restrict g, Orient orientation) {
+static inline OffsetQueue* getOffsetVarLenIntVer3(const Graph* restrict g, Orient orientation, bool isSecondary) {
     char* input = calloc(strlen(g->dataDirectory) + 32, sizeof(char));
     strcpy(input, g->dataDirectory);
-    switch (orientation) {
-        case DestinationOrient:
-            strcat(input, "col-offset-varlen2");
-            break;
-        case SourceOrient:
-            strcat(input, "row-offset-varlen2");
-            break;
-        default:
-            fprintf(stderr, "orientation error");
-            exit(EXIT_FAILURE);
-    }
-    OffsetQueue* queue = getOffsetByGivenFilename(g, input);
-    free(input);
-    return queue;
-}
-
-static inline OffsetQueue* getOffsetVarLenIntVer3(const Graph* restrict g, Orient orientation) {
-    char* input = calloc(strlen(g->dataDirectory) + 32, sizeof(char));
-    strcpy(input, g->dataDirectory);
+    OffsetQueue* q = NULL;
     switch (orientation) {
         case DestinationOrient:
             strcat(input, "col-offset-varlen3");
+            q = getOffsetByGivenFilename(g, input, true, isSecondary);
             break;
         case SourceOrient:
             strcat(input, "row-offset-varlen3");
+            q = getOffsetByGivenFilename(g, input, false, isSecondary);
             break;
         default:
             fprintf(stderr, "orientation error");
             exit(EXIT_FAILURE);
     }
-    OffsetQueue* queue = getOffsetByGivenFilename(g, input);
     free(input);
-    return queue;
+    return q;
 }
 
-static inline OffsetQueue* getOffsetSimple8b(const Graph* restrict g, Orient orientation) {
+static inline OffsetQueue* getOffsetSimple8b2(const Graph* restrict g, Orient orientation, bool isSecondary) {
     char* input = calloc(strlen(g->dataDirectory) + 32, sizeof(char));
     strcpy(input, g->dataDirectory);
-    switch (orientation) {
-        case DestinationOrient:
-            strcat(input, "col-offset-simple8b");
-            break;
-        case SourceOrient:
-            strcat(input, "row-offset-simple8b");
-            break;
-        default:
-            fprintf(stderr, "orientation error");
-            exit(EXIT_FAILURE);
-    }
-    OffsetQueue* queue = getOffsetByGivenFilename(g, input);
-    free(input);
-    return queue;
-}
-
-static inline OffsetQueue* getOffsetSimple8b2(const Graph* restrict g, Orient orientation) {
-    char* input = calloc(strlen(g->dataDirectory) + 32, sizeof(char));
-    strcpy(input, g->dataDirectory);
+    OffsetQueue* q = NULL;
     switch (orientation) {
         case DestinationOrient:
             strcat(input, "col-offset-simple8b2");
+            q = getOffsetByGivenFilename(g, input, true, isSecondary);
             break;
         case SourceOrient:
             strcat(input, "row-offset-simple8b2");
+            q = getOffsetByGivenFilename(g, input, false, isSecondary);
             break;
         default:
             fprintf(stderr, "orientation error");
             exit(EXIT_FAILURE);
     }
-    OffsetQueue* queue = getOffsetByGivenFilename(g, input);
     free(input);
-    return queue;
+    return q;
 }
 
 extern inline void graph_PreProcessForEachGrid(Graph* restrict g, Orient orientation, uint32_t threads) {
+    // @TODO
+    bool isSecondary = false;
     switch (g->compressScheme) {
         case Compress_None:
-            g->offsets = getOffsetWithoutCompressed(g, orientation);
-            break;
-        case Compress_VarLen:
-            g->offsets = getOffsetVarLenIntVer(g, orientation);
-            break;
-        case Compress_VarLen2:
-            g->offsets = getOffsetVarLenIntVer2(g, orientation);
+            g->offsets = getOffset(g, orientation, isSecondary);
             break;
         case Compress_VarLen3:
-            g->offsets = getOffsetVarLenIntVer3(g, orientation);
-            break;
-        case Compress_Simple8b:
-            g->offsets = getOffsetSimple8b(g, orientation);
+            g->offsets = getOffsetVarLenIntVer3(g, orientation, isSecondary);
             break;
         case Compress_Simple8b2:
-            g->offsets = getOffsetSimple8b2(g, orientation);
+            g->offsets = getOffsetSimple8b2(g, orientation, isSecondary);
             break;
         default:
             assert(false);
@@ -405,28 +311,6 @@ extern inline void graph_PreProcessForEachGrid(Graph* restrict g, Orient orienta
             default:
                 assert(false);
         }
-    } else if (g->compressScheme == Compress_VarLen) {
-        switch (orientation) {
-            case DestinationOrient:
-                strcat(input, "col-compressed-varlen");
-                break;
-            case SourceOrient:
-                strcat(input, "row-compressed-varlen");
-                break;
-            default:
-                assert(false);
-        }
-    } else if (g->compressScheme == Compress_VarLen2) {
-        switch (orientation) {
-            case DestinationOrient:
-                strcat(input, "col-compressed-varlen2");
-                break;
-            case SourceOrient:
-                strcat(input, "row-compressed-varlen2");
-                break;
-            default:
-                assert(false);
-        }
     } else if (g->compressScheme == Compress_VarLen3) {
         switch (orientation) {
             case DestinationOrient:
@@ -434,17 +318,6 @@ extern inline void graph_PreProcessForEachGrid(Graph* restrict g, Orient orienta
                 break;
             case SourceOrient:
                 strcat(input, "row-compressed-varlen3");
-                break;
-            default:
-                assert(false);
-        }
-    } else if (g->compressScheme == Compress_Simple8b) {
-        switch (orientation) {
-            case DestinationOrient:
-                strcat(input, "col-compressed-simple8b");
-                break;
-            case SourceOrient:
-                strcat(input, "row-compressed-simple8b");
                 break;
             default:
                 assert(false);
@@ -472,8 +345,62 @@ extern inline void graph_PreProcessForEachGrid(Graph* restrict g, Orient orienta
     return;
 }
 
-void* forEachGrid(void*);
-void* forEachGridRawVer(void*);
+typedef struct {
+    int tid;
+    const int partitions;
+    const int vertices;
+    const void* channel;
+    int* top;
+    pthread_mutex_t lock;
+    void (*fv)(uint32_t vertexIDBegin, uint32_t vertexIDEnd, const void* channel);
+} ForEachVerticesArgs;
+
+void* forEachVertices(void*);
+extern inline void graph_ForEachVertexShard(const Graph* restrict g, void fv(uint32_t vertexIDBegin, uint32_t vertexIDEnd, const void* channel), const void* channel) {
+    int top = 0;
+    ForEachVerticesArgs args = {
+        .channel = channel,
+        .partitions = g->Partitions,
+        .vertices = g->Vertices,
+        .top = &top,
+        .fv = fv,
+    };
+
+    pthread_mutex_init(&(args.lock), NULL);
+
+    pthread_t* threads = calloc(g->threads, sizeof(pthread_t));
+    for (int i = 0; i < g->threads; i++) {
+        pthread_create(threads + i, NULL, forEachVertices, &args);
+        pthread_join(threads[i], NULL);
+    }
+
+    free(threads);
+}
+
+void* forEachVertices(void* _args) {
+    ForEachVerticesArgs* args = _args;
+
+    int top = 0;
+    while (true) {
+        pthread_mutex_lock(&args->lock);
+        top = *(args->top);
+        *(args->top) = *(args->top) + 1;
+        pthread_mutex_unlock(&args->lock);
+
+        if (top >= args->partitions) {
+            break;
+        }
+
+        uint32_t begin;
+        uint32_t end;
+
+        util_GetPartitionRange(args->vertices, args->partitions, top, &begin, &end);
+
+        args->fv(begin, end, args->channel);
+    }
+
+    return NULL;
+}
 
 typedef struct {
     int tid;
@@ -481,7 +408,62 @@ typedef struct {
     const void* channel;
     bool (*scheduler)(const Offset* off, const void* channel);
     void (*fg)(const Offset* off, const void* edgeList, int edgeListLen, const void* channel);
+    // set only for using cross propagation
+    bool parallelInShardLevel;
+    int readShardByMainAxis;
+    // if parallelInShardLevel is false
+    // process block-i-j asynchronously
+    // if parallelInShardLevel is true (take destination orientation for example)
+    // process block-i-0 asynchronously, after finishing
+    // process block-i-1 asynchronously, after finishing
+    // ...
+    // process block-i-(p-1) asynchronously
 } GridArgs;
+
+void* forEachGrid(void*);
+void* forEachGridRawVer(void*);
+
+extern inline void graph_ForEachGridInShardP(const Graph* restrict g, const Orient orientation, const void* channel,
+                                             bool scheduler(const Offset* off, const void* channel),
+                                             void fg(const Offset* off, const void* edgeList, int edgeListLen, const void* channel),
+                                             void afterProcessingAShard(uint32_t vertexIDBegin, uint32_t vertexIDEnd, const void* channel)) {
+    for (int p = 0; p < g->Partitions; p++) {
+        // @TODO
+        // skip the offset whose mainAxis is not equal to `readShardByMainAxis`
+        // this is not the smart way.
+        offsetQueue_StartRead(g->offsets);
+        for (int i = 0; i < g->threads; i++) {
+            GridArgs* _channel = calloc(1, sizeof(GridArgs));
+            _channel->tid = i;
+            _channel->graph = g;
+            _channel->channel = channel;
+            _channel->scheduler = scheduler;
+            _channel->fg = fg;
+            _channel->parallelInShardLevel = true;
+            _channel->readShardByMainAxis = p;
+            switch (g->compressScheme) {
+                case Compress_None:
+                    pthread_create(g->threadList + i, NULL, forEachGrid, _channel);
+                    break;
+                case Compress_VarLen3:
+                case Compress_Simple8b2:
+                    pthread_create(g->threadList + i, NULL, forEachGridRawVer, _channel);
+                    break;
+                default:
+                    assert(false);
+                    break;
+            }
+        }
+        for (int i = 0; i < g->threads; i++) {
+            pthread_join(g->threadList[i], NULL);
+        }
+        if (afterProcessingAShard) {
+            uint32_t vertexIDBegin, vertexIDEnd;
+            util_GetPartitionRange(g->Vertices, g->Partitions, p, &vertexIDBegin, &vertexIDEnd);
+            afterProcessingAShard(vertexIDBegin, vertexIDEnd, channel);
+        }
+    }
+}
 
 extern inline void graph_ForEachGrid(const Graph* restrict g, const Orient orientation, const void* channel,
                                      bool scheduler(const Offset* off, const void* channel),
@@ -498,10 +480,7 @@ extern inline void graph_ForEachGrid(const Graph* restrict g, const Orient orien
             case Compress_None:
                 pthread_create(g->threadList + i, NULL, forEachGrid, _channel);
                 break;
-            case Compress_VarLen:
-            case Compress_VarLen2:
             case Compress_VarLen3:
-            case Compress_Simple8b:
             case Compress_Simple8b2:
                 pthread_create(g->threadList + i, NULL, forEachGridRawVer, _channel);
                 break;
@@ -515,13 +494,14 @@ extern inline void graph_ForEachGrid(const Graph* restrict g, const Orient orien
     }
 }
 
-void* forEachGrid(void* _channel) {
-    GridArgs* args = _channel;
+void* forEachGrid(void* _args) {
+    GridArgs* args = _args;
     const Graph* g = args->graph;
 
     Edge* buffer = g->bufferInHeap + config.IOSIZE * args->tid;
     for (Offset* off = offsetQueue_AtomicRead(g->offsets); off; off = offsetQueue_AtomicRead(g->offsets)) {
-        if (!args->scheduler(off, args->channel)) continue;
+        if (args->parallelInShardLevel && args->readShardByMainAxis != off->mainAxis) continue;
+        if (args->scheduler && !args->scheduler(off, args->channel)) continue;
         int n = pread(g->fd, buffer, off->length, off->offset);
         assert(n > 0);
         n = n >> 3;
@@ -530,13 +510,14 @@ void* forEachGrid(void* _channel) {
     return NULL;
 }
 
-void* forEachGridRawVer(void* _channel) {
-    GridArgs* args = _channel;
+void* forEachGridRawVer(void* _args) {
+    GridArgs* args = _args;
     const Graph* g = args->graph;
 
     void* buffer = g->bufferInHeap + config.IOSIZE * args->tid;
     for (Offset* off = offsetQueue_AtomicRead(g->offsets); off; off = offsetQueue_AtomicRead(g->offsets)) {
-        if (!args->scheduler(off, args->channel)) continue;
+        if (args->parallelInShardLevel && args->readShardByMainAxis != off->mainAxis) continue;
+        if (args->scheduler && !args->scheduler(off, args->channel)) continue;
         int n = pread(g->fd, buffer, off->length, off->offset);
         assert(n >= 0);
         if (n > 0) {
@@ -563,7 +544,7 @@ void simple8bDecodeEdgeStream(const uint64_t* compressedEdgeList, int compressed
     uint32_t* vList;
 
     const int eCap = 2048;
-    Edge eList[eCap];// = calloc(1024, sizeof(Edge));
+    Edge eList[eCap];  // = calloc(1024, sizeof(Edge));
     int eLen = 0;
 
     for (uint64_t i = 0; i < compressedEdgeListLen; i++) {
