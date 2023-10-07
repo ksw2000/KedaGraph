@@ -12,8 +12,8 @@
 #include "../simple8b/encoding.h"
 
 struct offsetRecorder {
-    uint32_t row;
-    uint32_t col;
+    uint32_t mainAxis;
+    uint32_t crossAxis;
     uint64_t startOffset;
     uint64_t endOffset;
 };
@@ -60,16 +60,14 @@ void mergeByCompressedVarInt(const char* folder /*end with slash*/, uint32_t par
 
     // 每個 offset 開頭第一個edge(前2個vertices)都是原始值
     // 後面的都是與前一個 edge 的 xor 差值
-    // 每個 offset 間隔中若解壓縮的點為奇數個，視為多餘點
-    // uint64_t rowOffset = 0;
     int packedU = 0;
     int packedV = 0;
     for (uint32_t i = 0; i < partitions; i++) {
         for (uint32_t j = 0; j < partitions; j++) {
             printf("process %u-%u\n", i, j);
             // write offsetFile
-            recorder.row = i;
-            recorder.col = j;
+            recorder.mainAxis = i;
+            recorder.crossAxis = j;
             recorder.startOffset = recorder.endOffset;
 
             // load the block
@@ -92,10 +90,9 @@ void mergeByCompressedVarInt(const char* folder /*end with slash*/, uint32_t par
                 // u, v 分開處理
                 // 先 pack u
                 // 對於每個 chunk
-                // 每當已 pack 的 u 數量 > 已 pack 的 v 數量時
+                // 每當已 pack 的 u 數量 >= 已 pack 的 v 數量時
                 // 就 pack v
                 // 反之 pack u
-                // 並且在 offset 欄位中登記該 chunk 確實擁有的邊個數
 
                 // compute delta
                 for (int x = 1; x < n / 2; x++) {
@@ -138,8 +135,8 @@ void mergeByCompressedVarInt(const char* folder /*end with slash*/, uint32_t par
 
                         // write offset file
                         // after writing, set the startOffset to be endOffset
-                        fwrite(&recorder.row, sizeof(recorder.row), 1, rowOffsetFile);
-                        fwrite(&recorder.col, sizeof(recorder.col), 1, rowOffsetFile);
+                        fwrite(&recorder.mainAxis, sizeof(recorder.mainAxis), 1, rowOffsetFile);
+                        fwrite(&recorder.crossAxis, sizeof(recorder.crossAxis), 1, rowOffsetFile);
                         fwrite(&recorder.startOffset, sizeof(recorder.startOffset), 1, rowOffsetFile);
                         recorder.startOffset = recorder.endOffset;
 
@@ -165,8 +162,8 @@ void mergeByCompressedVarInt(const char* folder /*end with slash*/, uint32_t par
 
             // write offset file
             // after writing, set the startOffset to be endOffset
-            fwrite(&recorder.row, sizeof(recorder.row), 1, rowOffsetFile);
-            fwrite(&recorder.col, sizeof(recorder.col), 1, rowOffsetFile);
+            fwrite(&recorder.mainAxis, sizeof(recorder.mainAxis), 1, rowOffsetFile);
+            fwrite(&recorder.crossAxis, sizeof(recorder.crossAxis), 1, rowOffsetFile);
             fwrite(&recorder.startOffset, sizeof(recorder.startOffset), 1, rowOffsetFile);
             recorder.startOffset = recorder.endOffset;
 
@@ -176,10 +173,10 @@ void mergeByCompressedVarInt(const char* folder /*end with slash*/, uint32_t par
     }
 
     // write the end of offset
-    recorder.row++;
-    recorder.col++;
-    fwrite(&recorder.row, sizeof(recorder.row), 1, rowOffsetFile);
-    fwrite(&recorder.col, sizeof(recorder.col), 1, rowOffsetFile);
+    recorder.mainAxis++;
+    recorder.crossAxis++;
+    fwrite(&recorder.mainAxis, sizeof(recorder.mainAxis), 1, rowOffsetFile);
+    fwrite(&recorder.crossAxis, sizeof(recorder.crossAxis), 1, rowOffsetFile);
     fwrite(&recorder.endOffset, sizeof(recorder.endOffset), 1, rowOffsetFile);
 
     close(rowFile);
@@ -206,8 +203,8 @@ void mergeByCompressedVarInt(const char* folder /*end with slash*/, uint32_t par
     packedV = 0;
     for (uint32_t i = 0; i < partitions; i++) {
         for (uint32_t j = 0; j < partitions; j++) {
-            recorder.row = i;
-            recorder.col = j;
+            recorder.mainAxis = i;
+            recorder.crossAxis = j;
             recorder.startOffset = recorder.endOffset;
 
             // load the block
@@ -265,8 +262,8 @@ void mergeByCompressedVarInt(const char* folder /*end with slash*/, uint32_t par
 
                         // write offset file
                         // after writing, set the startOffset to be endOffset
-                        fwrite(&recorder.row, sizeof(recorder.row), 1, colOffsetFile);
-                        fwrite(&recorder.col, sizeof(recorder.col), 1, colOffsetFile);
+                        fwrite(&recorder.mainAxis, sizeof(recorder.mainAxis), 1, colOffsetFile);
+                        fwrite(&recorder.crossAxis, sizeof(recorder.crossAxis), 1, colOffsetFile);
                         fwrite(&recorder.startOffset, sizeof(recorder.startOffset), 1, colOffsetFile);
                         recorder.startOffset = recorder.endOffset;
 
@@ -292,8 +289,8 @@ void mergeByCompressedVarInt(const char* folder /*end with slash*/, uint32_t par
 
             // write offset file
             // after writing, set the startOffset to be endOffset
-            fwrite(&recorder.row, sizeof(recorder.row), 1, colOffsetFile);
-            fwrite(&recorder.col, sizeof(recorder.col), 1, colOffsetFile);
+            fwrite(&recorder.mainAxis, sizeof(recorder.mainAxis), 1, colOffsetFile);
+            fwrite(&recorder.crossAxis, sizeof(recorder.crossAxis), 1, colOffsetFile);
             fwrite(&recorder.startOffset, sizeof(recorder.startOffset), 1, colOffsetFile);
             recorder.startOffset = recorder.endOffset;
 
@@ -303,10 +300,10 @@ void mergeByCompressedVarInt(const char* folder /*end with slash*/, uint32_t par
     }
 
     // write the end of offset
-    recorder.row++;
-    recorder.col++;
-    fwrite(&recorder.row, sizeof(recorder.row), 1, colOffsetFile);
-    fwrite(&recorder.col, sizeof(recorder.col), 1, colOffsetFile);
+    recorder.mainAxis++;
+    recorder.crossAxis++;
+    fwrite(&recorder.mainAxis, sizeof(recorder.mainAxis), 1, colOffsetFile);
+    fwrite(&recorder.crossAxis, sizeof(recorder.crossAxis), 1, colOffsetFile);
     fwrite(&recorder.endOffset, sizeof(recorder.endOffset), 1, colOffsetFile);
 
     close(colFile);
@@ -353,25 +350,10 @@ void mergeByCompressedVarInt(const char* folder /*end with slash*/, uint32_t par
 //     return 0;
 // }
 
-int main(int argc, char** argv) {
-    char* input = "/home/inhpc/Documents/data/LiveJournal/";
-    uint32_t vertices = 4847571;
-    uint32_t partitions = 4;
-    size_t edgeWeightUnit = 0;
-
-    printf("input:            %s\n", input);
-    printf("vertices:         %u\n", vertices);
-    printf("partitions:       %u\n", partitions);
-    printf("edge weight unit: %ld\n", edgeWeightUnit);
-
-    mergeByCompressedVarInt(input, partitions);
-    return 0;
-}
-
 // int main(int argc, char** argv) {
-//     char* input = "/home/inhpc/Documents/data/Twitter2010/";
-//     uint32_t vertices = 41652230;
-//     uint32_t partitions = 32;
+//     char* input = "/home/inhpc/Documents/data/LiveJournal/";
+//     uint32_t vertices = 4847571;
+//     uint32_t partitions = 4;
 //     size_t edgeWeightUnit = 0;
 
 //     printf("input:            %s\n", input);
@@ -383,5 +365,20 @@ int main(int argc, char** argv) {
 //     return 0;
 // }
 
-// sudo ./preprocess_simple8b -i /home/inhpc/Documents/data/LiveJournal/ -v 4847571 -p 4
-// sudo ./preprocess_simple8b -i /home/inhpc/Documents/data/Twitter2010/ -v 41652230 -p 32
+int main(int argc, char** argv) {
+    char* input = "/home/inhpc/Documents/data/Twitter2010/";
+    uint32_t vertices = 41652230;
+    uint32_t partitions = 32;
+    size_t edgeWeightUnit = 0;
+
+    printf("input:            %s\n", input);
+    printf("vertices:         %u\n", vertices);
+    printf("partitions:       %u\n", partitions);
+    printf("edge weight unit: %ld\n", edgeWeightUnit);
+
+    mergeByCompressedVarInt(input, partitions);
+    return 0;
+}
+
+// sudo ./preprocess_simple8b2 -i /home/inhpc/Documents/data/LiveJournal/ -v 4847571 -p 4
+// sudo ./preprocess_simple8b2 -i /home/inhpc/Documents/data/Twitter2010/ -v 41652230 -p 32

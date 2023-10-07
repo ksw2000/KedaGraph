@@ -94,7 +94,7 @@ void mergeByCompressedVarInt(const char* folder /*end with slash*/, uint32_t par
                     compressedU = convertToVarLenInt(edgeBuffer.u, 0);
                     compressedV = convertToVarLenInt(edgeBuffer.v, 1);
 
-                    // [4-byte rowID] [4-byte colID] [8-byte offset]
+                    // [4-byte mainAxis(row)] [4-byte crossAxis(col)] [8-byte offset]
                     fwrite(&i, 4, 1, rowOffsetFile);
                     fwrite(&j, 4, 1, rowOffsetFile);
                     fwrite(&rowOffset, 8, 1, rowOffsetFile);
@@ -158,7 +158,7 @@ void mergeByCompressedVarInt(const char* folder /*end with slash*/, uint32_t par
                     compressedU = convertToVarLenInt(edgeBuffer.u, 0);
                     compressedV = convertToVarLenInt(edgeBuffer.v, 1);
 
-                    // [4-byte rowID] [4-byte colID] [8-byte offset]
+                    // [4-byte mainAxis(col)] [4-byte crossAxis(row)] [8-byte offset]
                     fwrite(&i, 4, 1, colOffsetFile);
                     fwrite(&j, 4, 1, colOffsetFile);
                     fwrite(&colOffset, 8, 1, colOffsetFile);
@@ -237,6 +237,7 @@ void mergeByCompressedVarInt(const char* folder /*end with slash*/, uint32_t par
 
 // int main(int argc, char** argv) {
 //     char* input = "/home/inhpc/Documents/data/LiveJournal/";
+//     // char* input = "/mnt/7AE2D5D5E2D595AB/data/LiveJournal/";
 //     uint32_t vertices = 4847571;
 //     uint32_t partitions = 4;
 //     size_t edgeWeightUnit = 0;
