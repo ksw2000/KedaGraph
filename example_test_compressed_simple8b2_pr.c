@@ -40,29 +40,17 @@ extern inline void fg(const Offset* off, const void* rawEdgeList, int rawEdgeLis
 
 int main() {
     // config
-    const int iterations = 20;
+    const int iterations = 10;
     const char* input = Twitter2010;
+    printf("input = %s\n", input);
 
     // declare graph and vectors
     Graph* g = NewGraph(input, Compress_Simple8b2);
     int vertices = g->Vertices;
-    char* degreeFile = calloc(strlen(input) + 64, sizeof(char));
-    strcpy(degreeFile, input);
-    strcat(degreeFile, "degree8.cgraph");
-    char* pagerankFile = calloc(strlen(input) + 64, sizeof(char));
-    strcpy(pagerankFile, input);
-    strcat(pagerankFile, "pagerank8.cgraph");
-    char* sumFile = calloc(strlen(input) + 64, sizeof(char));
-    strcpy(sumFile, input);
-    strcat(sumFile, "sum.cgraph");
 
-    Vector* degree = NewVector(degreeFile, true, vertices, sizeof(int32_t));
-    Vector* pagerank = NewVector(pagerankFile, true, vertices, sizeof(float));
-    Vector* sum = NewVector(sumFile, true, vertices, sizeof(float));
-
-    vector_Open(degree);
-    vector_Open(pagerank);
-    vector_Open(sum);
+    Vector* degree = NewVector(util_JoinPath(input, "degree.cgraph"), true, vertices, sizeof(int32_t));
+    Vector* pagerank = NewVector(util_JoinPath(input, "pagerank.cgraph"), true, vertices, sizeof(float));
+    Vector* sum = NewVector(util_JoinPath(input, "sum.cgraph"), true, vertices, sizeof(float));
 
     // initialize
     double start = time_Now();
@@ -88,6 +76,7 @@ int main() {
 
     graph_PreProcessForEachGrid(g, DestinationOrient, 8);
     for (int i = 0; i < iterations; i++) {
+        double eachIteration = time_Now();
         graph_ForEachGrid(g, DestinationOrient, &channel, NULL, fg);
         if (i == iterations - 1) {
             for (int j = 0; j < vertices; j++) {
@@ -99,6 +88,7 @@ int main() {
                 vector_SetFloat32(sum, j, .0f);
             }
         }
+        printf("iteration %d cost %.2lfs\n", i, time_Since(eachIteration));
     }
     graph_PostProcessForEachGrid(g);
 
@@ -107,7 +97,7 @@ int main() {
 
     printf("%d iterations of pagerank took %.2f seconds\n", iterations, time_Since(start));
 
-    // vector_inMemoryToMMapFile(pagerank);
+    // vector_InMemoryToMMapFile(pagerank);
     vector_Close(pagerank);
 
     return 0;
