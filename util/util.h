@@ -1,6 +1,8 @@
 #pragma once
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 // return range by pointer *begin, *end
 extern inline void util_GetPartitionRange(uint32_t vertices, uint32_t partitions, uint32_t partitionID, uint32_t* restrict begin, uint32_t* restrict end) {
@@ -27,4 +29,15 @@ extern inline uint32_t util_GetPartitionID(uint32_t vertices, uint32_t partition
         return vertexID / partitionSize;
     }
     return (vertexID - splitPoint) / (partitionSize - 1) + (vertices % partitions);
+}
+
+extern inline char* util_JoinPath(const char* dir, const char* file){
+    char* ret = calloc(strlen(dir)+strlen(file)+2, sizeof(char));
+    size_t dirLen = strlen(dir);
+    if(!(dir[dirLen-1] == '/' || dir[dirLen-1] == '\\')){
+        sprintf(ret, "%s/%s", dir, file);
+    }else{
+        sprintf(ret, "%s%s", dir, file);
+    }
+    return ret;
 }
