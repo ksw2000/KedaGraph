@@ -28,35 +28,48 @@ Vector* NewVector(const char* restrict filename, bool inMemory, size_t len, size
     vec->filename = calloc(strlen(filename) + 1, sizeof(char));
     strcpy(vec->filename, filename);
     vec->inMemory = inMemory;
-    return vec;
-}
 
-static void vector_mmapPadding0(const Vector* vec) {
-    size_t size = vec->len * vec->unit;
-    char* buffer = calloc(config.PAGESIZE, sizeof(char));
-    for (int i = size / config.PAGESIZE; i >= 0; i--) {
-        assert(write(vec->fd, buffer, config.PAGESIZE) == config.PAGESIZE);
-    }
-    int j = size % config.PAGESIZE;
-    if (j > 0) {
-        assert(write(vec->fd, buffer, j) == j);
-    }
-}
-
-extern inline void vector_Open(Vector* vec) {
-    if (!vec->inMemory) {
+    if (!inMemory) {
         // -1 is returned if error
         vec->fd = open(vec->filename, O_CREAT | O_RDWR | O_TRUNC, 0666);
         if (vec->fd == -1) {
             perror("open");
             exit(EXIT_FAILURE);
         }
-        vector_mmapPadding0(vec);
+        
+        size_t size = vec->len * vec->unit;
+        char* buffer = calloc(config.PAGESIZE, sizeof(char));
+        for (int i = size / config.PAGESIZE; i >= 0; i--) {
+            assert(write(vec->fd, buffer, config.PAGESIZE) == config.PAGESIZE);
+        }
+        int j = size % config.PAGESIZE;
+        if (j > 0) {
+            assert(write(vec->fd, buffer, j) == j);
+        }
+
         vec->data = mmap(NULL, vec->len * vec->unit, PROT_READ | PROT_WRITE, MAP_SHARED, vec->fd, 0);
         assert(vec->data != MAP_FAILED);
     } else {
         vec->data = calloc(vec->len, vec->unit);
     }
+
+    return vec;
+}
+
+// static void vector_mmapPadding0(const Vector* vec) {
+//     size_t size = vec->len * vec->unit;
+//     char* buffer = calloc(config.PAGESIZE, sizeof(char));
+//     for (int i = size / config.PAGESIZE; i >= 0; i--) {
+//         assert(write(vec->fd, buffer, config.PAGESIZE) == config.PAGESIZE);
+//     }
+//     int j = size % config.PAGESIZE;
+//     if (j > 0) {
+//         assert(write(vec->fd, buffer, j) == j);
+//     }
+// }
+
+extern inline void vector_Open(Vector* vec) {
+    // deprecated
 }
 
 extern inline void vector_Close(Vector* vec) {
@@ -67,6 +80,16 @@ extern inline void vector_Close(Vector* vec) {
         free(vec->data);
     }
     vec->data = NULL;
+}
+
+extern inline void vector_MMapFileToMemory(Vector* vec, const char* fn) {
+    if (!vec->inMemory) return;
+    // vec->filename = fn;
+    vec->fd = open(fn, O_RDWR);
+    assert(vec->fd);
+    ssize_t n = read(vec->fd, vec->data, vec->len * vec->unit);
+    assert(n == vec->len * vec->unit);
+    close(vec->fd);
 }
 
 // used when inMemory mode
