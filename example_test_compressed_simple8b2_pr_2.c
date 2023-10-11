@@ -5,12 +5,12 @@
 #include "time/time.h"
 
 const char* LiveJournal = "/home/inhpc/Documents/data/LiveJournal/";
-const char* LiveJournalCgraphP4 = "/home/inhpc/Documents/data/LiveJournal_cgraph_p4/";
-const char* LiveJournalCgraphP8 = "/home/inhpc/Documents/data/LiveJournal_cgraph_p8/";
+const char* LiveJournalCGraphP4 = "/home/inhpc/Documents/data/LiveJournal_cgraph_p4/";
+const char* LiveJournalCGraphP8 = "/home/inhpc/Documents/data/LiveJournal_cgraph_p8/";
 const char* Twitter2010 = "/home/inhpc/Documents/data/Twitter2010/";
-const char* Twitter2010CraphP32 = "/home/inhpc/Documents/data/Twitter2010_cgraph_p32/";
-const char* Twitter2010CraphP48 = "/home/inhpc/Documents/data/Twitter2010_cgraph_p48/";
-const char* Twitter2010CraphP64 = "/home/inhpc/Documents/data/Twitter2010_cgraph_p64/";
+const char* Twitter2010CGraphP32 = "/home/inhpc/Documents/data/Twitter2010_cgraph_p32/";
+const char* Twitter2010CGraphP48 = "/home/inhpc/Documents/data/Twitter2010_cgraph_p48/";
+const char* Twitter2010CGraphP64 = "/home/inhpc/Documents/data/Twitter2010_cgraph_p64/";
 const char* LiveJournalHDD = "/mnt/7AE2D5D5E2D595AB/data/LiveJournal/";
 const char* Twitter2010HDD = "/mnt/7AE2D5D5E2D595AB/data/Twitter2010/";
 
@@ -80,7 +80,7 @@ extern inline bool fgSecondaryScheduler(const Offset* restrict off, const void* 
 int main(int argc, char** args) {
     // config
     const int iterations = 10;
-    const char* input = LiveJournalCgraphP8;
+    const char* input = Twitter2010CGraphP32;
     printf("input = %s\n", input);
 
     // declare graph and vectors
@@ -117,11 +117,14 @@ int main(int argc, char** args) {
     };
 
     graph_PreProcessForEachGrid(g, DestinationOrient, 8);
+
+    PrimaryGridStreamer* primaryGridStreamer = graph_StreamEachPrimaryGrid(g, DestinationOrient, 8);
+
     for (int i = 0; i < iterations; i++) {
         if (i % 2 == 0) {
             double startPrimary = time_Now();
-            // Stream primary edges shards by shards
-            graph_ForEachGridInShardP(g, DestinationOrient, &channel, NULL, fgPrimary, i != iterations - 1 ? postProcessForEachShard : NULL);
+            graph_ForPrimaryGrids(primaryGridStreamer, g, Compress_Simple8b2, NULL, fgPrimary, i != iterations - 1 ? postProcessForEachShard : NULL, &channel);
+
             if (i != iterations - 1) {
                 for (int j = 0; j < vertices; j++) {
                     vector_SetFloat32(pagerank, j, vector_GetFloat32(sum, j));
@@ -156,17 +159,18 @@ int main(int argc, char** args) {
     vector_Close(sum);
     vector_Close(degree);
 
-    // Vector* newVertexIDToOldVertexID = NewVector("", true, g->Vertices, sizeof(uint32_t));
-    // vector_MMapFileToMemory(newVertexIDToOldVertexID, util_JoinPath(input, "nto"));
+    Vector* newVertexIDToOldVertexID = NewVector("", true, g->Vertices, sizeof(uint32_t));
+    vector_MMapFileToMemory(newVertexIDToOldVertexID, util_JoinPath(input, "nto"));
 
-    // Vector* pagerank2 = NewVector(util_JoinPath(input, "pagerank.lumoslike.cgraph"), true, g->Vertices, sizeof(uint32_t));
-    // for(int i = 0; i < vertices; i++){
-    //      uint32_t j = vector_GetUint32(newVertexIDToOldVertexID, i);
-    //      vector_SetFloat32(pagerank2, j, vector_GetFloat32(pagerank, i));
-    // }
-    // vector_InMemoryToMMapFile(pagerank2);
-    // vector_Close(pagerank2);
+    Vector* pagerank2 = NewVector(util_JoinPath(input, "pagerank.lumoslike.cgraph"), true, g->Vertices, sizeof(uint32_t));
+    for(int i = 0; i < vertices; i++){
+         uint32_t j = vector_GetUint32(newVertexIDToOldVertexID, i);
+         vector_SetFloat32(pagerank2, j, vector_GetFloat32(pagerank, i));
+    }
+    vector_InMemoryToMMapFile(pagerank2);
+    vector_Close(pagerank2);
 
+    // vector_InMemoryToMMapFile(pagerank);
     vector_Close(pagerank);
 
     return 0;

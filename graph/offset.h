@@ -40,7 +40,7 @@ extern inline void offsetQueue_Enqueue(OffsetQueue* restrict q, Offset* off) {
     q->list[q->top++] = off;
 }
 
-Offset* offsetQueue_Dequeue(OffsetQueue* q) {
+extern inline Offset* offsetQueue_Dequeue(OffsetQueue* restrict q) {
     if (q->top == 0) return NULL;
     Offset* off = q->list[q->top - 1];
     q->top--;
@@ -60,4 +60,8 @@ extern inline Offset* offsetQueue_AtomicRead(OffsetQueue* restrict q) {
     Offset* ret = q->list[q->bottom++];
     pthread_mutex_unlock(&q->mutex);
     return ret;
+}
+
+extern inline int offsetQueue_Len(const OffsetQueue* restrict q){
+    return q->top;
 }
