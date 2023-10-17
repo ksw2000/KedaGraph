@@ -5,7 +5,12 @@
 #include "time/time.h"
 
 const char* LiveJournal = "/home/inhpc/Documents/data/LiveJournal/";
+const char* LiveJournalCGraphP4 = "/home/inhpc/Documents/data/LiveJournal_cgraph_p4/";
+const char* LiveJournalCGraphP8 = "/home/inhpc/Documents/data/LiveJournal_cgraph_p8/";
 const char* Twitter2010 = "/home/inhpc/Documents/data/Twitter2010/";
+const char* Twitter2010CGraphP32 = "/home/inhpc/Documents/data/Twitter2010_cgraph_p32/";
+const char* Twitter2010CGraphP48 = "/home/inhpc/Documents/data/Twitter2010_cgraph_p48/";
+const char* Twitter2010CGraphP64 = "/home/inhpc/Documents/data/Twitter2010_cgraph_p64/";
 const char* LiveJournalHDD = "/mnt/7AE2D5D5E2D595AB/data/LiveJournal/";
 const char* Twitter2010HDD = "/mnt/7AE2D5D5E2D595AB/data/Twitter2010/";
 
@@ -41,11 +46,11 @@ extern inline void fg(const Offset* off, const void* rawEdgeList, int rawEdgeLis
 int main() {
     // config
     const int iterations = 10;
-    const char* input = Twitter2010;
+    const char* input = Twitter2010CGraphP64;
     printf("input = %s\n", input);
 
     // declare graph and vectors
-    Graph* g = NewGraph(input, Compress_Simple8b2);
+    Graph* g = NewGraph(input, Compress_Simple8b2, 8);
     int vertices = g->Vertices;
 
     Vector* degree = NewVector(util_JoinPath(input, "degree.cgraph"), true, vertices, sizeof(int32_t));
@@ -56,9 +61,9 @@ int main() {
     double start = time_Now();
 
     // counting degree
-    graph_PreProcessForEachGrid(g, SourceOrient, 8);
-    graph_ForEachGrid(g, SourceOrient, degree, NULL, fgCountDegree);
-    graph_PostProcessForEachGrid(g);
+    GridStreamer* streamer = streamer_NewGridStreamer(g, SourceOrient);
+    streamer_ForEachGrid(streamer, NULL, fgCountDegree, degree);
+    streamer_FreeGridStreamer(streamer);
 
     // initialize pagerank
     for (int i = 0; i < vertices; i++) {
@@ -74,10 +79,10 @@ int main() {
         .sum = sum,
     };
 
-    graph_PreProcessForEachGrid(g, DestinationOrient, 8);
+    streamer = streamer_NewGridStreamer(g, DestinationOrient);
     for (int i = 0; i < iterations; i++) {
         double eachIteration = time_Now();
-        graph_ForEachGrid(g, DestinationOrient, &channel, NULL, fg);
+        streamer_ForEachGrid(streamer, NULL, fg, &channel);
         if (i == iterations - 1) {
             for (int j = 0; j < vertices; j++) {
                 vector_SetFloat32(pagerank, j, (0.15f + 0.85f * vector_GetFloat32(sum, j)));
@@ -90,7 +95,7 @@ int main() {
         }
         printf("iteration %d cost %.2lfs\n", i, time_Since(eachIteration));
     }
-    graph_PostProcessForEachGrid(g);
+    streamer_FreeGridStreamer(streamer);
 
     vector_Close(sum);
     vector_Close(degree);

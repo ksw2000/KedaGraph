@@ -1,6 +1,5 @@
 #pragma once
 #include <fcntl.h>
-#include <pthread.h>  // mutex_lock
 
 typedef struct offset {
     off_t offset;
@@ -16,17 +15,25 @@ typedef struct {
     int cap;
     int top;
     int bottom;
-    pthread_mutex_t mutex;
 } OffsetQueue;
+
+
 
 OffsetQueue* NewOffsetQueue() {
     OffsetQueue* q = calloc(1, sizeof(OffsetQueue));
     q->list = calloc(1024, sizeof(Offset*));
-    q->cap = 16;
+    q->cap = 1024;
     q->top = 0;
     q->bottom = 0;
-    pthread_mutex_init(&(q->mutex), NULL);
     return q;
+}
+
+extern inline void offsetQueue_Free(OffsetQueue* q){
+    for(int i = 0; i < q->top; i++){
+        free(q->list[i]);
+    }
+    free(q->list);
+    free(q);
 }
 
 extern inline void offsetQueue_Enqueue(OffsetQueue* restrict q, Offset* off) {
@@ -51,14 +58,11 @@ extern inline void offsetQueue_StartRead(OffsetQueue* restrict q) {
     q->bottom = 0;
 }
 
-extern inline Offset* offsetQueue_AtomicRead(OffsetQueue* restrict q) {
-    pthread_mutex_lock(&q->mutex);
+extern inline Offset* offsetQueue_Read(OffsetQueue* restrict q) {
     if (q->bottom >= q->top) {
-        pthread_mutex_unlock(&q->mutex);
         return NULL;
     }
     Offset* ret = q->list[q->bottom++];
-    pthread_mutex_unlock(&q->mutex);
     return ret;
 }
 

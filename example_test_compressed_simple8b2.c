@@ -4,14 +4,14 @@
 #include "simple8b/decoding32.h"
 #include "time/time.h"
 
-const char* LiveJournal = "/home/inhpc/Documents/data/LiveJournal/";
+const char* LiveJournal = "/home/inhpc/Documents/data/LiveJournalLUMOS/";
 const char* Twitter2010 = "/home/inhpc/Documents/data/Twitter2010/";
 const char* LiveJournalHDD = "/mnt/7AE2D5D5E2D595AB/data/LiveJournal/";
-const char* Twitter2010HDD = "/mnt/7AE2D5D5E2D595AB/data/Twitter2010/";
+const char* Twitter2010HDD = "/mnt/7AE2D5D5E2D595AB/data/Twitter2010/Twitter2010/";
 
 typedef struct {
     Graph* graph;
-    int* restrict activity;
+    volatile int* restrict activity;
     Vector* restrict label;
     Bitmap* restrict activitiesReader;
     Bitmap* restrict activitiesWriter;
@@ -21,8 +21,8 @@ extern inline bool scheduler(const Offset* restrict off, const void* restrict ch
     return bitmap_Get(((WCCChannel*)channel)->activitiesReader, off->crossAxis) != 0;
 }
 
-static inline void fe(const Edge* eList, int eLen, const void* channel) {
-    const WCCChannel* ch = channel;
+static inline void fe(const Edge* restrict eList, int eLen, const void* channel) {
+    const WCCChannel* restrict ch = channel;
     for (int i = 0; i < eLen; i++) {
         const Edge e = eList[i];
         const uint32_t labelU = vector_GetUint32(ch->label, e.U);
@@ -40,22 +40,21 @@ extern inline void fg(const Offset* off, const void* rawEdgeList, int rawEdgeLis
 };
 
 int main() {
-    Graph* g = NewGraph(Twitter2010, Compress_Simple8b2);
-    char* labelDir = calloc(strlen(Twitter2010) + 64, sizeof(char));
-    strcat(labelDir, "label.simple8b2.cgraph");
+    const char* input = LiveJournal;
+    Graph* g = NewGraph(input, Compress_Simple8b2, 8);
 
     // label
-    Vector* label = NewVector(labelDir, true, g->Vertices, 4);
-    vector_Open(label);
+    Vector* label = NewVector(util_JoinPath(input, "label.simple8b2.cgraph"), true, g->Vertices, 4);
     for (int i = 0; i < g->Vertices; i++) {
-        vector_AtomicSetUint32(label, i, i);
+        vector_SetUint32(label, i, i);
     }
 
     // initialize
     double start = time_Now();
 
-    graph_PreProcessForEachGrid(g, DestinationOrient, 8);
-    int activity = g->Vertices;
+    GridStreamer* streamer = streamer_NewGridStreamer(g, DestinationOrient);
+
+    volatile int activity = g->Vertices;
     int iteration = 0;
     WCCChannel channel = {
         .graph = g,
@@ -70,7 +69,7 @@ int main() {
         iteration++;
         printf("%7d: %d\n", iteration, activity);
         activity = 0;
-        graph_ForEachGrid(g, DestinationOrient, &channel, scheduler, fg);
+        streamer_ForEachGrid(streamer, scheduler, fg, &channel);
 
         // swap activitiesReader and activitiesWriter
         Bitmap* tmp = channel.activitiesReader;
@@ -86,7 +85,9 @@ int main() {
         bitmap_Set(counter, j);
     }
     vector_Close(label);
-    graph_PostProcessForEachGrid(g);
+
+    streamer_FreeGridStreamer(streamer);
+    // graph_PostProcessForEachGrid(g);
 
     // LiveJournal  397380
     // Twitter2010 6271207

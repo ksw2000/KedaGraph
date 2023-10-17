@@ -84,7 +84,7 @@ int main(int argc, char** args) {
     printf("input = %s\n", input);
 
     // declare graph and vectors
-    Graph* g = NewGraph(input, Compress_Simple8b2);
+    Graph* g = NewGraph(input, Compress_Simple8b2, 8);
     const int vertices = g->Vertices;
 
     Vector* degree = NewVector(util_JoinPath(input, "degree.lumoslike.cgraph"), true, vertices, sizeof(uint32_t));
@@ -96,9 +96,9 @@ int main(int argc, char** args) {
     double start = time_Now();
 
     // counting degree
-    graph_PreProcessForEachGrid(g, SourceOrient, 8);
-    graph_ForEachGrid(g, SourceOrient, degree, NULL, fgCountDegree);
-    graph_PostProcessForEachGrid(g);
+    GridStreamer* streamer = streamer_NewGridStreamer(g, SourceOrient);
+    streamer_ForEachGrid(streamer, NULL, fgCountDegree, degree);
+    streamer_FreeGridStreamer(streamer);
 
     // initialize pagerank
     for (int i = 0; i < vertices; i++) {
@@ -116,14 +116,11 @@ int main(int argc, char** args) {
         .sumSecond = sumSecond,
     };
 
-    graph_PreProcessForEachGrid(g, DestinationOrient, 8);
-
-    PrimaryGridStreamer* primaryGridStreamer = graph_StreamEachPrimaryGrid(g, DestinationOrient, 8);
-
+    PrimaryGridStreamer* primaryGridStreamer = graph_NewPrimaryGridStreamer(g, DestinationOrient);
     for (int i = 0; i < iterations; i++) {
         if (i % 2 == 0) {
             double startPrimary = time_Now();
-            graph_ForPrimaryGrids(primaryGridStreamer, g, Compress_Simple8b2, NULL, fgPrimary, i != iterations - 1 ? postProcessForEachShard : NULL, &channel);
+            streamer_ForPrimaryGrids(primaryGridStreamer, NULL, fgPrimary, i != iterations - 1 ? postProcessForEachShard : NULL, &channel);
 
             if (i != iterations - 1) {
                 for (int j = 0; j < vertices; j++) {
@@ -134,7 +131,8 @@ int main(int argc, char** args) {
             printf("iteration %d cost %.2lfs\n", i, time_Since(startPrimary));
         } else {
             double startSecondary = time_Now();
-            graph_ForEachGrid(g, DestinationOrient, &channel, fgSecondaryScheduler, fgSecondary);
+            streamer_ForSecondaryGrids(primaryGridStreamer, NULL, fgSecondary, &channel);
+            // graph_ForEachGrid(g, DestinationOrient, &channel, fgSecondaryScheduler, fgSecondary);
             if (i != iterations - 1) {
                 for (int j = 0; j < vertices; j++) {
                     float sumJ = vector_GetFloat32(sum, j);
@@ -153,22 +151,23 @@ int main(int argc, char** args) {
             }
         }
     }
-    graph_PostProcessForEachGrid(g);
+
     printf("%d iterations of pagerank took %.2f seconds\n", iterations, time_Since(start));
+    streamer_FreePrimaryGridStreamer(primaryGridStreamer);
 
     vector_Close(sum);
     vector_Close(degree);
 
-    Vector* newVertexIDToOldVertexID = NewVector("", true, g->Vertices, sizeof(uint32_t));
-    vector_MMapFileToMemory(newVertexIDToOldVertexID, util_JoinPath(input, "nto"));
+    // Vector* newVertexIDToOldVertexID = NewVector("", true, g->Vertices, sizeof(uint32_t));
+    // vector_MMapFileToMemory(newVertexIDToOldVertexID, util_JoinPath(input, "nto"));
 
-    Vector* pagerank2 = NewVector(util_JoinPath(input, "pagerank.lumoslike.cgraph"), true, g->Vertices, sizeof(uint32_t));
-    for(int i = 0; i < vertices; i++){
-         uint32_t j = vector_GetUint32(newVertexIDToOldVertexID, i);
-         vector_SetFloat32(pagerank2, j, vector_GetFloat32(pagerank, i));
-    }
-    vector_InMemoryToMMapFile(pagerank2);
-    vector_Close(pagerank2);
+    // Vector* pagerank2 = NewVector(util_JoinPath(input, "pagerank.lumoslike.cgraph"), true, g->Vertices, sizeof(uint32_t));
+    // for(int i = 0; i < vertices; i++){
+    //      uint32_t j = vector_GetUint32(newVertexIDToOldVertexID, i);
+    //      vector_SetFloat32(pagerank2, j, vector_GetFloat32(pagerank, i));
+    // }
+    // vector_InMemoryToMMapFile(pagerank2);
+    // vector_Close(pagerank2);
 
     // vector_InMemoryToMMapFile(pagerank);
     vector_Close(pagerank);
