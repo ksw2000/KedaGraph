@@ -73,14 +73,10 @@ extern inline void fgSecondary(const Offset* off, const void* rawEdgeList, int r
     simple8bDecodeEdgeStream((uint64_t*)rawEdgeList, rawEdgeListLen >> 3, fe, channel);
 };
 
-extern inline bool fgSecondaryScheduler(const Offset* restrict off, const void* restrict channel) {
-    return off->mainAxis <= off->crossAxis;
-}
-
 int main(int argc, char** args) {
     // config
     const int iterations = 10;
-    const char* input = Twitter2010CGraphP32;
+    const char* input = "/home/inhpc/Documents/data/Twitter2010_cgraph_p32_r/";
     printf("input = %s\n", input);
 
     // declare graph and vectors
