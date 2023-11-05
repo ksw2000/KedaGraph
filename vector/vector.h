@@ -23,6 +23,7 @@ typedef struct {
 
 Vector* NewVector(const char* restrict filename, bool inMemory, size_t len, size_t unit) {
     Vector* vec = calloc(1, sizeof(Vector));
+    assert(vec);
     vec->len = len;
     vec->unit = unit;
     vec->filename = calloc(strlen(filename) + 1, sizeof(char));
@@ -36,7 +37,7 @@ Vector* NewVector(const char* restrict filename, bool inMemory, size_t len, size
             perror("open");
             exit(EXIT_FAILURE);
         }
-        
+
         size_t size = vec->len * vec->unit;
         char* buffer = calloc(config.PAGESIZE, sizeof(char));
         for (int i = size / config.PAGESIZE; i >= 0; i--) {
@@ -51,25 +52,10 @@ Vector* NewVector(const char* restrict filename, bool inMemory, size_t len, size
         assert(vec->data != MAP_FAILED);
     } else {
         vec->data = calloc(vec->len, vec->unit);
+        assert(vec->data);
     }
 
     return vec;
-}
-
-// static void vector_mmapPadding0(const Vector* vec) {
-//     size_t size = vec->len * vec->unit;
-//     char* buffer = calloc(config.PAGESIZE, sizeof(char));
-//     for (int i = size / config.PAGESIZE; i >= 0; i--) {
-//         assert(write(vec->fd, buffer, config.PAGESIZE) == config.PAGESIZE);
-//     }
-//     int j = size % config.PAGESIZE;
-//     if (j > 0) {
-//         assert(write(vec->fd, buffer, j) == j);
-//     }
-// }
-
-extern inline void vector_Open(Vector* vec) {
-    // deprecated
 }
 
 extern inline void vector_Close(Vector* vec) {
@@ -86,7 +72,7 @@ extern inline void vector_MMapFileToMemory(Vector* vec, const char* fn) {
     if (!vec->inMemory) return;
     // vec->filename = fn;
     vec->fd = open(fn, O_RDWR);
-    assert(vec->fd);
+    assert(vec->fd != -1);
     ssize_t n = read(vec->fd, vec->data, vec->len * vec->unit);
     assert(n == vec->len * vec->unit);
     close(vec->fd);
