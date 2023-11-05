@@ -24,26 +24,17 @@ void generateInEdgeList(const char* input, uint32_t vertices, uint32_t partition
     for (uint32_t p = 0; p < partitions; p++) {
         uint32_t begin, end;
         util_GetPartitionRange(vertices, partitions, p, &begin, &end);
-        uint32_t* inDegreeOffset = calloc(end - begin + 1 + 1, sizeof(uint32_t));
-        assert(inDegreeOffset);
-        // _ _ _ _ _ _ _ _ _
-        // ^     ^       ^
-        // [0] 0
-        // [1] 3
-        // [2] 7
-        // [3] 9
+        uint32_t* degreeOffset = calloc(end - begin + 1, sizeof(uint32_t));
+        assert(degreeOffset);
+
         uint32_t inEdges = 0;
-        for (uint32_t i = begin; i <= end; i++) {
+        for (uint32_t i = begin; i < end; i++) {
             inEdges += vector_GetUint32(inDegree, i);
-            inDegreeOffset[i + 1 - begin] = inEdges;
+            degreeOffset[i + 1 - begin] = inEdges;
         }
 
-        uint32_t* inDegreeOffset2 = calloc(end - begin + 1 + 1, sizeof(uint32_t));
-        assert(inDegreeOffset2);
-        memcpy(inDegreeOffset2, inDegreeOffset, (end - begin + 1 + 1) * sizeof(uint32_t));
-
         char inEdgesOutputFn[64];
-        sprintf(inEdgesOutputFn, "inEdges-%u-compressed", p);
+        sprintf(inEdgesOutputFn, "inEdges-%u", p);
         int inEdgesOutput = open(util_JoinPath(input, inEdgesOutputFn), O_RDWR | O_CREAT, 0666);
         assert(inEdgesOutput != -1);
 
@@ -63,15 +54,21 @@ void generateInEdgeList(const char* input, uint32_t vertices, uint32_t partition
             for (int n = fread(edge, edgeSize, 1, fd); n > 0; n = fread(edge, edgeSize, 1, fd)) {
                 uint32_t u = *((uint32_t*)(edge));
                 uint32_t v = *((uint32_t*)(edge + 4));
-                inEdgeList[inDegreeOffset[v - begin]++] = (uint64_t)u;
+                inEdgeList[degreeOffset[v - begin]++] = (uint64_t)u;
             }
             fclose(fd);
         }
 
+        // rollback
+        for(uint32_t v = end-begin; v >= 1; v--){
+            degreeOffset[v] = degreeOffset[v-1];
+        }
+        degreeOffset[0] = 0;
+
         // sorting
-        for (uint32_t v = begin; v <= end; v++) {
-            uint32_t start = inDegreeOffset2[v - begin];
-            uint32_t len = inDegreeOffset2[v - begin + 1] - start;
+        for (uint32_t v = begin; v < end; v++) {
+            uint32_t start = degreeOffset[v - begin];
+            uint32_t len = degreeOffset[v - begin + 1] - start;
             qsort(inEdgeList + start, len, sizeof(uint64_t), sortInIncreasingOrder);
         }
 
@@ -102,7 +99,7 @@ void generateInEdgeList(const char* input, uint32_t vertices, uint32_t partition
         writeBufferLen = 0;
 
         free(inEdgeList);
-        free(inDegreeOffset);
+        free(degreeOffset);
         close(inEdgesOutput);
     }
     free(writeBuffer);
@@ -120,22 +117,19 @@ void generateOutEdgeList(const char* input, uint32_t vertices, uint32_t partitio
 
     for (uint32_t p = 0; p < partitions; p++) {
         uint32_t begin, end;
+        // range is in [begin, end)
         util_GetPartitionRange(vertices, partitions, p, &begin, &end);
-        uint32_t* outDegreeOffset = calloc(end - begin + 1 + 1, sizeof(uint32_t));
-        assert(outDegreeOffset);
+        uint32_t* degreeOffset = calloc(end - begin + 1, sizeof(uint32_t));
+        assert(degreeOffset);
 
         uint32_t outEdges = 0;
-        for (uint32_t i = begin; i <= end; i++) {
+        for (uint32_t i = begin; i < end; i++) {
             outEdges += vector_GetUint32(outDegree, i);
-            outDegreeOffset[i + 1 - begin] = outEdges;
+            degreeOffset[i + 1 - begin] = outEdges;
         }
 
-        uint32_t* outDegreeOffset2 = calloc(end - begin + 1 + 1, sizeof(uint32_t));
-        assert(outDegreeOffset2);
-        memcpy(outDegreeOffset2, outDegreeOffset, (end - begin + 1 + 1) * sizeof(uint32_t));
-
         char outEdgesOutputFn[64];
-        sprintf(outEdgesOutputFn, "outEdges-%u-compressed", p);
+        sprintf(outEdgesOutputFn, "outEdges-%u", p);
         int outEdgesOutput = open(util_JoinPath(input, outEdgesOutputFn), O_RDWR | O_CREAT, 0666);
         assert(outEdgesOutput != -1);
 
@@ -155,15 +149,21 @@ void generateOutEdgeList(const char* input, uint32_t vertices, uint32_t partitio
             for (int n = fread(edge, edgeSize, 1, fd); n > 0; n = fread(edge, edgeSize, 1, fd)) {
                 uint32_t u = *((uint32_t*)(edge));
                 uint32_t v = *((uint32_t*)(edge + 4));
-                outEdgeList[outDegreeOffset[u - begin]++] = (uint64_t)v;
+                outEdgeList[degreeOffset[u - begin]++] = (uint64_t)v;
             }
             fclose(fd);
         }
 
+        // rollback
+        for(uint32_t v = end-begin; v >= 1; v--){
+            degreeOffset[v] = degreeOffset[v-1];
+        }
+        degreeOffset[0] = 0;
+
         // sorting
-        for (uint32_t v = begin; v <= end; v++) {
-            uint32_t start = outDegreeOffset2[v - begin];
-            uint32_t len = outDegreeOffset2[v - begin + 1] - start;
+        for (uint32_t v = begin; v < end; v++) {
+            uint32_t start = degreeOffset[v - begin];
+            uint32_t len = degreeOffset[v - begin + 1] - start;
             qsort(outEdgeList + start, len, sizeof(uint64_t), sortInIncreasingOrder);
         }
 
@@ -194,7 +194,7 @@ void generateOutEdgeList(const char* input, uint32_t vertices, uint32_t partitio
         writeBufferLen = 0;
 
         free(outEdgeList);
-        free(outDegreeOffset);
+        free(degreeOffset);
         close(outEdgesOutput);
     }
     free(writeBuffer);
@@ -202,10 +202,16 @@ void generateOutEdgeList(const char* input, uint32_t vertices, uint32_t partitio
 }
 
 int main() {
-    const char* input = "/home/inhpc/Documents/data/LiveJournal_cgraph_p4_3/";
+    const char* input = "/home/inhpc/Documents/data/LiveJournal_cgraph_p4_with_v/";
     const uint32_t vertices = 4847571;
     const uint32_t partitions = 4;
     const size_t edgeWeightUnit = 0;
+
+    // const char* input = "/mnt/7AE2D5D5E2D595AB/data/Twitter2010_cgraph_p48_5/";
+    // const char* input = "/home/inhpc/Documents/data/Twitter2010/";
+    // const uint32_t vertices = 41652230;
+    // const uint32_t partitions = 48;
+    // const size_t edgeWeightUnit = 0;
 
     generateInEdgeList(input, vertices, partitions, edgeWeightUnit);
     generateOutEdgeList(input, vertices, partitions, edgeWeightUnit);
