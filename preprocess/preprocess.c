@@ -3,8 +3,8 @@
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
-#include <stdlib.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <sys/stat.h>  // stat() mkdir()
 #include <sys/types.h>
 #include <unistd.h>  // read() write() pread()
@@ -13,10 +13,9 @@
 #include "../vector/vector.h"
 #include "preprocess_simple8b2.h"
 
-
 typedef struct {
     int fd;
-    char* buffer;
+    void* buffer;
     Vector* inDegree;
     Vector* outDegree;
     pthread_mutex_t* readLock;
@@ -28,7 +27,7 @@ typedef struct {
 void* countDegreeRoutine(void* args) {
     CountDegreeChannel* channel = (CountDegreeChannel*)args;
 
-    char* buffer = channel->buffer;
+    void* buffer = channel->buffer;
 
     pthread_mutex_lock(channel->readLock);
     int n = read(channel->fd, buffer, config.IOSIZE);
@@ -55,29 +54,31 @@ void* countDegreeRoutine(void* args) {
 
 struct labelWeight {
     uint32_t label;
-    float weight;
+    uint32_t inDegree;
+    uint32_t outDegree;
 };
 
-int sortingByInOutDegreeRatio(const void* a, const void* b) {
-    float wa = ((struct labelWeight*)a)->weight;
-    float wb = ((struct labelWeight*)b)->weight;
-    return wa > wb ? 1 : -1;
+int sortingInOutDegreeRatioInIncreasingOrder(const void* a, const void* b) {
+    const struct labelWeight* labelA = (const struct labelWeight*)a;
+    const struct labelWeight* labelB = (const struct labelWeight*)b;
+    return (labelA->inDegree / ((float)(labelA->outDegree) + 1e-10)) > (labelB->inDegree / ((float)(labelB->outDegree) + 1e-10)) ? 1 : -1;
 }
 
-static inline uint32_t* renumber(const char* input, const char* output, uint32_t vertices, int threads, size_t edgeWeightUnit) {
+static inline uint32_t* renumber(const char* input, const char* output, uint32_t vertices, int threads, size_t edgeWeightUnit, uint32_t* mapper) {
     int fd = open(input, O_RDONLY, 0444);
-    if (fd == -1) perror("open");
+    if (fd == -1) {
+        perror("open");
+        assert(false);
+    }
 
-    pthread_mutex_t* readLock = malloc(sizeof(pthread_mutex_t));
-    pthread_mutex_init(readLock, NULL);
+    pthread_mutex_t readLock;
+    pthread_mutex_init(&readLock, NULL);
 
     // STEP1: count inDegree and outDegree for each vertex
-    Vector* inDegree = NewVector("", true, vertices, sizeof(uint32_t));
-    Vector* outDegree = NewVector("", true, vertices, sizeof(uint32_t));
-    vector_Open(inDegree);
-    vector_Open(outDegree);
+    Vector* inDegree = NewVector(util_JoinPath(output, "indegree.cgraph"), true, vertices, sizeof(uint32_t));
+    Vector* outDegree = NewVector(util_JoinPath(output, "outdegree.cgraph"), true, vertices, sizeof(uint32_t));
 
-    char* bufferPool = calloc(sizeof(char), threads * config.IOSIZE);
+    void* bufferPool = calloc(threads * config.IOSIZE, 1);
     assert(bufferPool);
 
     // 4bytes u + 4 bytes v + n bytes weight
@@ -86,15 +87,18 @@ static inline uint32_t* renumber(const char* input, const char* output, uint32_t
     size_t edgeSize = 8 + edgeWeightUnit;
     assert(config.IOSIZE % edgeSize == 0);
 
-    pthread_t* threadList = calloc(sizeof(pthread_t), threads);
-    CountDegreeChannel* channelList = calloc(sizeof(CountDegreeChannel), threads);
+    pthread_t* threadList = calloc(threads, sizeof(pthread_t));
+    assert(threadList);
+    CountDegreeChannel* channelList = calloc(threads, sizeof(CountDegreeChannel));
+    assert(channelList);
+
     for (int i = 0; i < threads; i++) {
         CountDegreeChannel* channel = channelList + i;
         channel->fd = fd;
         channel->buffer = bufferPool + config.IOSIZE * i;
         channel->inDegree = inDegree;
         channel->outDegree = outDegree;
-        channel->readLock = readLock;
+        channel->readLock = &readLock;
         channel->edgeSize = edgeSize;
         pthread_create(threadList + i, NULL, countDegreeRoutine, channel);
     }
@@ -108,84 +112,83 @@ static inline uint32_t* renumber(const char* input, const char* output, uint32_t
         printf("thread %d processed %lu bytes\n", i, channelList[i].readBytes);
         processed += channelList[i].readBytes;
     }
+    free(channelList);
 
     printf("read %lu bytes\n", processed);
 
     // STEP2: sorting
     // inDegree/outDegree in increasing order
-
-    struct labelWeight* mapper = calloc(vertices, sizeof(struct labelWeight));
-    assert(mapper);
+    struct labelWeight* labelWithDegree = calloc(vertices, sizeof(struct labelWeight));
+    assert(labelWithDegree);
 
     for (uint32_t i = 0; i < vertices; i++) {
-        mapper[i].label = i;
-        mapper[i].weight = vector_GetUint32(inDegree, i) / ((float)(vector_GetUint32(outDegree, i)) + 1e-30);
+        labelWithDegree[i].label = i;
+        labelWithDegree[i].inDegree = vector_GetUint32(inDegree, i);
+        labelWithDegree[i].outDegree = vector_GetUint32(outDegree, i);
     }
+
+    qsort(labelWithDegree, vertices, sizeof(struct labelWeight), sortingInOutDegreeRatioInIncreasingOrder);
+
+    // map outDegree & inDegree
+    for (uint32_t i = 0; i < vertices; i++) {
+        vector_SetUint32(outDegree, i, labelWithDegree[i].outDegree);
+        vector_SetUint32(inDegree, i, labelWithDegree[i].inDegree);
+    }
+
+    vector_InMemoryToMMapFile(outDegree);
+    vector_InMemoryToMMapFile(inDegree);
+
     vector_Close(outDegree);
     vector_Close(inDegree);
 
-    qsort(mapper, vertices, sizeof(struct labelWeight), sortingByInOutDegreeRatio);
+    mapper = calloc(vertices, sizeof(uint32_t));
+    assert(mapper);
 
-    uint32_t* simpleMapper = calloc(vertices, sizeof(uint32_t));
-    assert(simpleMapper);
-
+    uint32_t* newIDToOldIdMapper = mapper;
     // newVertexIDToOldMapper
-    for (uint32_t i = 0; i < vertices; i++){
-        simpleMapper[i] = mapper[i].label;
+    for (uint32_t i = 0; i < vertices; i++) {
+        newIDToOldIdMapper[i] = labelWithDegree[i].label;
     }
 
-    char* newVertexIDToOldVertexIDFilename = calloc(strlen(output) + 16, sizeof(char));
-    sprintf(newVertexIDToOldVertexIDFilename, "%snto", output);
-    FILE* newVertexIDToOldVertexIDFile = fopen(newVertexIDToOldVertexIDFilename, "wb");
+    FILE* newVertexIDToOldVertexIDFile = fopen(util_JoinPath(output, "nto"), "wb");
     assert(newVertexIDToOldVertexIDFile);
-    free(newVertexIDToOldVertexIDFilename);
 
-    fwrite(simpleMapper, sizeof(uint32_t), vertices, newVertexIDToOldVertexIDFile);
+    fwrite(newIDToOldIdMapper, sizeof(uint32_t), vertices, newVertexIDToOldVertexIDFile);
     fclose(newVertexIDToOldVertexIDFile);
 
+    uint32_t* oldIDToNewIDMapper = mapper;
     for (uint32_t i = 0; i < vertices; i++) {
-        simpleMapper[mapper[i].label] = i;
+        oldIDToNewIDMapper[labelWithDegree[i].label] = i;
     }
 
     // oldVertexIDToNewIDMapper
-    char* oldVertexIDToNewVertexIDFilename = calloc(strlen(output) + 16, sizeof(char));
-    sprintf(oldVertexIDToNewVertexIDFilename, "%sotn", output);
-    FILE* oldVertexIDToNewVertexIDFile = fopen(oldVertexIDToNewVertexIDFilename, "wb");
+    FILE* oldVertexIDToNewVertexIDFile = fopen(util_JoinPath(output, "otn"), "wb");
     assert(oldVertexIDToNewVertexIDFile);
-    free(oldVertexIDToNewVertexIDFilename);
 
-    fwrite(simpleMapper, sizeof(uint32_t), vertices, oldVertexIDToNewVertexIDFile);
+    fwrite(oldIDToNewIDMapper, sizeof(uint32_t), vertices, oldVertexIDToNewVertexIDFile);
     fclose(oldVertexIDToNewVertexIDFile);
 
     close(fd);
-    free(mapper);
-
-    // oldVertexIDToNewIDMapper
-    return simpleMapper;
+    free(labelWithDegree);
+    return oldIDToNewIDMapper;
 }
 
-// int sortingEdgeU(const void* a, const void* b) {
-//     uint32_t* s = (uint32_t*)a;
-//     uint32_t* t = (uint32_t*)b;
-//     return s[0] - t[0] != 0 ? s[0] - t[0] : s[1] - t[1];
-// }
-
 typedef struct {
-    char* buffer;
+    void* buffer;
     uint64_t len;
     uint64_t cap;
-} Buffer;
+    pthread_mutex_t lock;
+    int fd;
+} Writer;
 
 typedef struct {
     uint32_t vertices;
     uint32_t partitions;
     int readFD;
-    uint32_t* oldVertexIDToNewIDMapper;
-    int** writeFD;
-    pthread_mutex_t** writeLock;
-    Buffer** writeBuffer;
+    uint32_t* oldIDToNewIDMapper;
+    Writer** writer;
     pthread_mutex_t* readLock;
-    char* readBuffer;
+    void* readBuffer;
     size_t edgeSize;
     uint64_t writtenBytes;
 } GenerateGridRoutineChannel;
@@ -193,46 +196,56 @@ typedef struct {
 void* generateGridRoutine(void* args) {
     GenerateGridRoutineChannel* channel = (GenerateGridRoutineChannel*)args;
 
-    char* readBuffer = channel->readBuffer;  // cap: config.IOSIZE
-    const uint32_t* restrict mapper = channel->oldVertexIDToNewIDMapper;
+    void* readBuffer = channel->readBuffer;  // cap: config.IOSIZE
+    const uint32_t* restrict mapper = channel->oldIDToNewIDMapper;
     const uint32_t vertices = channel->vertices;
     const uint32_t partitions = channel->partitions;
     const int edgeSize = channel->edgeSize;
-    char* lineBuffer = malloc(sizeof(char) * edgeSize);
+    void* lineBuffer = malloc(edgeSize);
+    assert(lineBuffer);
 
     pthread_mutex_lock(channel->readLock);
     int n = read(channel->readFD, readBuffer, config.IOSIZE);
     pthread_mutex_unlock(channel->readLock);
     while (n > 0) {
         for (int i = 0; i < n; i += edgeSize) {
-            // original u, v
-            const uint32_t u = *(uint32_t*)(readBuffer + i);
-            const uint32_t v = *(uint32_t*)(readBuffer + i + 4);
-            const int r = util_GetPartitionID(vertices, partitions, mapper[u]);
-            const int c = util_GetPartitionID(vertices, partitions, mapper[v]);
+            const uint32_t u = mapper[*(uint32_t*)(readBuffer + i)];
+            const uint32_t v = mapper[*(uint32_t*)(readBuffer + i + 4)];
 
-            memcpy(lineBuffer, mapper + u, sizeof(uint32_t));
-            memcpy(lineBuffer + 4, mapper + v, sizeof(uint32_t));
+            // assert(u < vertices);
+            // assert(v < vertices);
+
+            // const uint32_t r = util_GetPartitionID(vertices, partitions, u);
+            // const uint32_t c = util_GetPartitionID(vertices, partitions, v);
+
+            // uint32_t uBegin, uEnd, vBegin, vEnd;
+            // util_GetPartitionRange(vertices, partitions, r, &uBegin, &uEnd);
+            // util_GetPartitionRange(vertices, partitions, c, &vBegin, &vEnd);
+
+            // assert(u >= uBegin && u < uEnd);
+            // assert(v >= vBegin && v < vEnd);
+
+            memcpy(lineBuffer, &u, sizeof(uint32_t));
+            memcpy(lineBuffer + 4, &v, sizeof(uint32_t));
             if (edgeSize - 8 > 0) {
                 memcpy(lineBuffer + 8, readBuffer + i + 8, edgeSize - 8);
             }
 
             // prepare to write edge
-            pthread_mutex_lock(&channel->writeLock[r][c]);
+            pthread_mutex_lock(&channel->writer[r][c].lock);
             // if writeBuffer is large enough, write into writeBuffer
             // else store writeBuffer to the disk and clear writeBuffer
-            if (channel->writeBuffer[r][c].len + edgeSize > channel->writeBuffer[r][c].cap) {
-                // qsort(channel->writeBuffer[r][c].buffer, channel->writeBuffer[r][c].len / edgeSize, edgeSize, sortingEdgeU);
-                uint64_t writtenBytes = write(channel->writeFD[r][c], channel->writeBuffer[r][c].buffer, channel->writeBuffer[r][c].len);
-                assert(writtenBytes == channel->writeBuffer[r][c].len);
+            if (channel->writer[r][c].len + edgeSize > channel->writer[r][c].cap) {
+                uint64_t writtenBytes = write(channel->writer[r][c].fd, channel->writer[r][c].buffer, channel->writer[r][c].len);
+                assert(writtenBytes == channel->writer[r][c].len);
                 channel->writtenBytes += writtenBytes;
-                channel->writeBuffer[r][c].len = 0;
+                channel->writer[r][c].len = 0;
             }
 
-            memcpy(channel->writeBuffer[r][c].buffer + channel->writeBuffer[r][c].len, lineBuffer, edgeSize);
-            channel->writeBuffer[r][c].len += edgeSize;
+            memcpy(channel->writer[r][c].buffer + channel->writer[r][c].len, lineBuffer, edgeSize);
+            channel->writer[r][c].len += edgeSize;
 
-            pthread_mutex_unlock(&channel->writeLock[r][c]);
+            pthread_mutex_unlock(&channel->writer[r][c].lock);
         }
 
         pthread_mutex_lock(channel->readLock);
@@ -245,75 +258,66 @@ void* generateGridRoutine(void* args) {
 }
 
 void generateMeta(const char* input, const char* output, uint32_t vertices, uint64_t edges, uint32_t partitions, size_t edgeWeightUnit) {
-    char* metaDataFn = calloc(strlen(output), 64);
-    sprintf(metaDataFn, "%smeta", output);
-
-    FILE* metaData = fopen(metaDataFn, "w");
+    FILE* metaData = fopen(util_JoinPath(output, "meta"), "w");
+    assert(metaData);
     fprintf(metaData, "%lu %u %lu %u", edgeWeightUnit, vertices, edges, partitions);
     fclose(metaData);
-
-    free(metaDataFn);
 }
 
-void generateBlocks(const char* input, const char* output, uint32_t vertices, uint32_t partitions, int threads, size_t edgeWeightUnit) {
-    uint32_t* oldVertexIDToNewIDMapper = renumber(input, output, vertices, 8, 0);
+void generateBlocks(const char* input, const char* output, uint32_t vertices, uint32_t partitions, int threads, size_t edgeWeightUnit, uint32_t* oldIDToNewIDMapper) {
     // create block
-
     int readFD = open(input, O_RDONLY, 0444);
-    if (readFD == -1) perror("open");
-
-    int** writeFD2DPool = calloc(partitions, sizeof(int*));
-    pthread_mutex_t** writeLock2DPool = calloc(partitions, sizeof(pthread_mutex_t*));
-
-    // open fd and initialize writeLock2DPool
-    for (uint32_t i = 0; i < partitions; i++) {
-        writeFD2DPool[i] = calloc(partitions, sizeof(int));
-        writeLock2DPool[i] = calloc(partitions, sizeof(pthread_mutex_t));
-        for (uint32_t j = 0; j < partitions; j++) {
-            char* blockFileName = calloc(strlen(output) + 32, sizeof(char));
-            sprintf(blockFileName, "%sblock-%u-%u", output, i, j);
-            writeFD2DPool[i][j] = open(blockFileName, O_CREAT | O_RDWR, 0666);
-            free(blockFileName);
-            pthread_mutex_init(&writeLock2DPool[i][j], NULL);
-        }
+    if (readFD == -1) {
+        perror("open");
+        assert(false);
     }
 
-    const int gridBufferSize = 768;  // 12 * 8 * 8
-    char* writeBufferUnderlyingList = calloc(partitions * partitions, gridBufferSize * config.PAGESIZE);
+    // const int gridBufferSize = 768;  // 12 * 8 * 8
+    const int gridBufferSize = 384;
 
     // initialize writeBuffer for each grid
-    Buffer** writeBuffer2DPool = calloc(partitions, sizeof(Buffer*));
+    Writer** writer = calloc(partitions, sizeof(Writer*));
+    assert(writer);
+
     for (uint32_t i = 0; i < partitions; i++) {
-        writeBuffer2DPool[i] = calloc(partitions, sizeof(Buffer));
+        writer[i] = calloc(partitions, sizeof(Writer));
+        assert(writer[i]);
         for (uint32_t j = 0; j < partitions; j++) {
-            writeBuffer2DPool[i][j].buffer = writeBufferUnderlyingList + (i * partitions + j) * gridBufferSize * config.PAGESIZE;
-            writeBuffer2DPool[i][j].len = 0;
-            writeBuffer2DPool[i][j].cap = gridBufferSize * config.PAGESIZE;
+            writer[i][j].buffer = calloc(gridBufferSize * config.PAGESIZE, 1);  // writerBufferPool + (i * partitions + j) * gridBufferSize * config.PAGESIZE;
+            assert(writer[i][j].buffer);
+            writer[i][j].len = 0;
+            writer[i][j].cap = gridBufferSize * config.PAGESIZE;
+            pthread_mutex_init(&writer[i][j].lock, NULL);
+            char blockFileName[64];
+            sprintf(blockFileName, "block-%u-%u", i, j);
+            writer[i][j].fd = open(util_JoinPath(output, blockFileName), O_CREAT | O_RDWR, 0666);
+            assert(writer[i][j].fd != -1);
         }
     }
 
     // initialize readBuffer for each thread
-    char* readBuffer = calloc(config.IOSIZE * threads, sizeof(char));
+    void* readBuffer = calloc(threads * config.IOSIZE, 1);
+    assert(readBuffer);
 
     // initialize readLock
-    pthread_mutex_t* readLock = calloc(1, sizeof(pthread_mutex_t));
-    pthread_mutex_init(readLock, NULL);
+    pthread_mutex_t readLock;
+    pthread_mutex_init(&readLock, NULL);
 
     size_t edgeSize = 8 + edgeWeightUnit;
     assert(config.IOSIZE % edgeSize == 0);
 
     pthread_t* threadList = calloc(threads, sizeof(pthread_t));
+    assert(threadList);
     GenerateGridRoutineChannel* channelList = calloc(threads, sizeof(GenerateGridRoutineChannel));
+    assert(channelList);
     for (int i = 0; i < threads; i++) {
         GenerateGridRoutineChannel* channel = channelList + i;
         channel->vertices = vertices;
         channel->partitions = partitions;
         channel->readFD = readFD;
-        channel->oldVertexIDToNewIDMapper = oldVertexIDToNewIDMapper;
-        channel->writeFD = writeFD2DPool;          // used for writing each grid
-        channel->writeLock = writeLock2DPool;      // used for writing each grid
-        channel->writeBuffer = writeBuffer2DPool;  // used for writing each grid
-        channel->readLock = readLock;
+        channel->oldIDToNewIDMapper = oldIDToNewIDMapper;
+        channel->writer = writer;  // used for writing each grid
+        channel->readLock = &readLock;
         channel->readBuffer = readBuffer + i * config.IOSIZE;
         channel->edgeSize = edgeSize;
         channel->writtenBytes = 0;
@@ -324,7 +328,7 @@ void generateBlocks(const char* input, const char* output, uint32_t vertices, ui
         pthread_join(threadList[i], NULL);
     }
 
-    // write the non-empty write buffer to the disk
+    // write back the non-empty buffer to the disk
     uint64_t writtenBytes = 0;
     for (int i = 0; i < threads; i++) {
         printf("thread %d write %lu bytes\n", i, channelList[i].writtenBytes);
@@ -334,57 +338,62 @@ void generateBlocks(const char* input, const char* output, uint32_t vertices, ui
 
     for (uint32_t i = 0; i < partitions; i++) {
         for (uint32_t j = 0; j < partitions; j++) {
-            if (writeBuffer2DPool[i][j].len > 0) {
-                printf("write block[%2u][%2u] %lu bytes\n", i, j, writeBuffer2DPool[i][j].len);
-                // qsort(writeBuffer2DPool[i][j].buffer, writeBuffer2DPool[i][j].len / edgeSize, edgeSize, sortingEdgeU);
-                uint64_t _writtenBytes = write(writeFD2DPool[i][j], writeBuffer2DPool[i][j].buffer, writeBuffer2DPool[i][j].len);
-                assert(_writtenBytes == writeBuffer2DPool[i][j].len);
-                writtenBytes += _writtenBytes;
-                writeBuffer2DPool[i][j].len = 0;
+            if (writer[i][j].len > 0) {
+                printf("write block[%2u][%2u] %lu bytes\n", i, j, writer[i][j].len);
+                if (writer[i][j].len > 0) {
+                    uint64_t _writtenBytes = write(writer[i][j].fd, writer[i][j].buffer, writer[i][j].len);
+                    assert(_writtenBytes == writer[i][j].len);
+                    writtenBytes += _writtenBytes;
+                    writer[i][j].len = 0;
+                }
             }
         }
     }
 
     printf("write %lu bytes\n", writtenBytes);
 
-    // free write buffer
-    free(writeBufferUnderlyingList);
-
     // close fd
     // destroy and free mutex
     for (uint32_t i = 0; i < partitions; i++) {
         for (uint32_t j = 0; j < partitions; j++) {
-            close(writeFD2DPool[i][j]);
-            pthread_mutex_destroy(&writeLock2DPool[i][j]);
+            free(writer[i][j].buffer);
+            close(writer[i][j].fd);
+            pthread_mutex_destroy(&writer[i][j].lock);
         }
-        free(writeLock2DPool[i]);
-        free(writeFD2DPool[i]);
-        free(writeBuffer2DPool[i]);
+        free(writer[i]);
     }
-    free(writeLock2DPool);
-    free(writeFD2DPool);
-    free(writeBuffer2DPool);
-
+    free(writer);
     free(readBuffer);
 
     // destroy and free readLock
-    pthread_mutex_destroy(readLock);
-    free(readLock);
+    pthread_mutex_destroy(&readLock);
 
     // close readFD
     close(readFD);
 
-    // free mapper
-    free(oldVertexIDToNewIDMapper);
-
     generateMeta(input, output, vertices, writtenBytes / edgeSize, partitions, edgeWeightUnit);
 }
 
-int main() {
-    char* input = "/home/inhpc/Documents/data/twitter2010_fmt.txt";
-    char* output = "/home/inhpc/Documents/data/Twitter2010_cgraph_p32/";
-    // char* input = "/home/inhpc/Documents/data/LiveJournal_fmt.txt";
-    // char* output = "/home/inhpc/Documents/data/LiveJournal_cgraph_p8/";
+int main(int argc, char** args) {
+    // if(argc < 3){
+    //     printf("%s [input] [output-directory (end with slash)]\n", args[0]);
+    //     return 0;
+    // }
+    // char* input = args[1];
+    // char* output = args[2];
+    // printf("input: %s\n", input);
+    // printf("output: %s\n", output);
+
+    // char* input = "/mnt/7AE2D5D5E2D595AB/data/com-friendster-fmt-reindex.ungraph.txt";
+    // char* output = "/mnt/7AE2D5D5E2D595AB/data/friendster_cgraph_p48/";
+
+    // char* input = "/home/inhpc/Documents/data/twitter2010_fmt.txt";
+    // char* output = "/mnt/7AE2D5D5E2D595AB/data/Twitter2010_cgraph_p48_5/";
+
+    // char* input = "/home/inhpc/Documents/data/twitter2010_fmt.txt";
+    // char* output = "/home/inhpc/Documents/data/Twitter2010_cgraph_p64/";
+    char* input = "/home/inhpc/Documents/data/LiveJournal_fmt.txt";
+    char* output = "/home/inhpc/Documents/data/LiveJournal_cgraph_p4_8/";
 
     // create output directory
     struct stat info;
@@ -398,18 +407,30 @@ int main() {
         mkdir(output, 0700);
     }
 
-    // const uint32_t vertices = 4847571;
-    // const uint32_t partitions = 8;
+    // LiveJournal
+    const uint32_t vertices = 4847571;
+    const uint32_t partitions = 4;
+    const size_t edgeWeightUnit = 0;
+
+    // Twitter2010
+    // const uint32_t vertices = 41652230;
+    // const uint32_t partitions = 48;
     // const size_t edgeWeightUnit = 0;
 
-    const uint32_t vertices = 41652230;
-    const uint32_t partitions = 32;
-    const size_t edgeWeightUnit = 0;
+    // Friendster
+    // const uint32_t vertices = 65608366;
+    // const uint32_t partitions = 40;
+    // const size_t edgeWeightUnit = 0;
 
     const int threads = 8;
 
-    generateBlocks(input, output, vertices, partitions, threads, edgeWeightUnit);
+    uint32_t* oldIDToNewIDMapper = NULL;
+
+    oldIDToNewIDMapper = renumber(input, output, vertices, threads, edgeWeightUnit, oldIDToNewIDMapper);
+    generateBlocks(input, output, vertices, partitions, threads, edgeWeightUnit, oldIDToNewIDMapper);
     mergeBySimple8bV2(output, partitions);
+
+    free(oldIDToNewIDMapper);
 
     return 0;
 }
