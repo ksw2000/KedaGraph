@@ -247,6 +247,7 @@ void mergeEdgeList(const Vector* inDegree, const Vector* outDegree, const char* 
         uint32_t decodedDeltaOut = 0;
         uint32_t writeBufferLen = 0;
         int processed = 0;
+        uint64_t delta = 0;
         // assert(inWQ->len == 0);
         // assert(outWQ->len == 0);
 
@@ -310,15 +311,21 @@ void mergeEdgeList(const Vector* inDegree, const Vector* outDegree, const char* 
                     offset.startVertexID = nowProcessing;
                     writeBufferLen = 0;
                     processed = 0;
+                    delta = 0;
                 }
 
+                uint64_t tmp;
                 for (int i = 0; i < vector_GetUint32(inDegree, nowProcessing); i++) {
-                    push(waitingCompression, (uint64_t)deQueue(inWQ));
+                    tmp = (uint64_t)deQueue(inWQ);
+                    push(waitingCompression, delta ^ tmp);
+                    delta = tmp;
                     processed++;
                 }
 
                 for (int i = 0; i < vector_GetUint32(outDegree, nowProcessing); i++) {
-                    push(waitingCompression, (uint64_t)deQueue(outWQ));
+                    tmp = (uint64_t)deQueue(outWQ);
+                    push(waitingCompression, delta ^ tmp);
+                    delta = tmp;
                     processed++;
                 }
 
@@ -343,6 +350,7 @@ void mergeEdgeList(const Vector* inDegree, const Vector* outDegree, const char* 
         offset.startVertexID = end;
         writeBufferLen = 0;
         processed = 0;
+        delta = 0;
 
         close(inEdgeFd);
         close(outEdgeFd);
