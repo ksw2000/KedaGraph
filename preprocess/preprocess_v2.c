@@ -1,8 +1,10 @@
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <unistd.h>
 
+#include "../config/config.h"
 #include "../simple8b/encoding.h"
 #include "../time/time.h"
 #include "../util/util.h"
@@ -153,10 +155,45 @@ void enQueue(struct circularWaitingQueue* q, uint32_t el) {
 
 uint32_t deQueue(struct circularWaitingQueue* q) {
     assert(q->len > 0);
+    assert(q->list);
+    assert(q->head >= 0 && q->head < q->cap);
     uint32_t ret = q->list[q->head];
     q->head = (q->head + 1) & (q->cap - 1);
     q->len--;
     return ret;
+}
+
+struct stack {
+    uint64_t* list;
+    int cap;
+    int len;
+};
+
+static inline struct stack* newStack(int cap) {
+    struct stack* s = malloc(sizeof(struct stack));
+    assert(s);
+    s->list = calloc(cap, sizeof(uint64_t));
+    assert(s->list);
+    s->cap = cap;
+    s->len = 0;
+    return s;
+}
+
+static inline void push(struct stack* restrict s, uint64_t el) {
+    if (s->len == s->cap) {
+        s->list = realloc(s->list, (s->cap << 1) * sizeof(uint64_t));
+        assert(s->list);
+        s->cap = s->cap << 1;
+    }
+    s->list[s->len] = el;
+    s->len++;
+}
+
+static inline void removeBottom(struct stack* restrict s, int len) {
+    for (int i = len; i < s->len; i++) {
+        s->list[i - len] = s->list[i];
+    }
+    s->len = s->len - len;
 }
 
 struct bufferOffset {
@@ -168,12 +205,12 @@ struct bufferOffset {
 };
 
 void mergeEdgeList(const Vector* inDegree, const Vector* outDegree, const char* input, uint32_t vertices, uint32_t partitions) {
-    int out = open(util_JoinPath(input, "vertex"), O_RDWR | O_CREAT, 0666);
+    int out = open(util_JoinPath(input, "vertex-compressed"), O_RDWR | O_CREAT, 0666);
     if (out == -1) {
         perror("open");
         assert(false);
     }
-    int outOffsetFd = open(util_JoinPath(input, "vertex-offset"), O_RDWR | O_CREAT, 0666);
+    int outOffsetFd = open(util_JoinPath(input, "vertex-offset-compressed"), O_RDWR | O_CREAT, 0666);
     if (outOffsetFd == -1) {
         perror("open");
         assert(false);
@@ -195,18 +232,23 @@ void mergeEdgeList(const Vector* inDegree, const Vector* outDegree, const char* 
     void* readBuffer = malloc(config.IOSIZE);
     assert(readBuffer);
 
-    uint32_t* writeBuffer = malloc(config.IOSIZE);
+    uint64_t* writeBuffer = malloc(config.IOSIZE);
     assert(writeBuffer);
+    int writeBufferCap = config.IOSIZE / 8;
 
-    struct circularWaitingQueue* inWQ = newCircularWaitingQueue(1024);
-    struct circularWaitingQueue* outWQ = newCircularWaitingQueue(1024);
+    struct stack* waitingCompression = newStack(256);
+    const int compressionThreshold = 240;
+
+    struct circularWaitingQueue* inWQ = newCircularWaitingQueue(2048);
+    struct circularWaitingQueue* outWQ = newCircularWaitingQueue(2048);
 
     for (uint32_t p = 0; p < partitions; p++) {
         uint32_t decodedDeltaIn = 0;
         uint32_t decodedDeltaOut = 0;
         uint32_t writeBufferLen = 0;
-        assert(inWQ->len == 0);
-        assert(outWQ->len = 0);
+        int processed = 0;
+        // assert(inWQ->len == 0);
+        // assert(outWQ->len == 0);
 
         sprintf(outEdgeFn, "outEdges-%u", p);
         int outEdgeFd = open(util_JoinPath(input, outEdgeFn), O_RDONLY);
@@ -238,36 +280,69 @@ void mergeEdgeList(const Vector* inDegree, const Vector* outDegree, const char* 
                 }
             }
 
-            // @TODO 先實作無壓縮版本
+            // @TODO 實作有壓縮但沒有取delta的版本
             while (vector_GetUint32(inDegree, nowProcessing) <= inWQ->len && vector_GetUint32(outDegree, nowProcessing) <= outWQ->len) {
-                if ((writeBufferLen + vector_GetUint32(inDegree, nowProcessing) + vector_GetUint32(outDegree, nowProcessing)) * 4 > config.IOSIZE) {
-                    offset.len = writeBufferLen * 4;
+                int compressed = 0;
+                while (waitingCompression->len - compressed > compressionThreshold) {
+                    compressed += Simple8bEncode(waitingCompression->list + compressed, waitingCompression->len - compressed, writeBuffer + writeBufferLen);
+                    writeBufferLen++;
+                }
+                if (compressed > 0) {
+                    removeBottom(waitingCompression, compressed);
+                }
+
+                // writeBuffer 快爆掉時準備寫入檔案
+                if (writeBufferLen + compressionThreshold >= writeBufferCap) {
+                    // 必需先將 waitingCompression 裡的值全部寫進 writeBufferLen
+                    for (int i = 0; i < waitingCompression->len;) {
+                        i += Simple8bEncode(waitingCompression->list + i, waitingCompression->len - i, writeBuffer + writeBufferLen);
+                        writeBufferLen++;
+                    }
+                    // reset waitingCompression
+                    waitingCompression->len = 0;
+
+                    offset.len = writeBufferLen << 3;
                     offset.endVertexID = nowProcessing - 1;
-                    write(out, writeBuffer, writeBufferLen * 4);
+                    offset.decodedLength = processed << 2;
+                    write(out, writeBuffer, offset.len);
                     write(outOffsetFd, &offset, sizeof(struct bufferOffset));
                     offset.start = offset.start + offset.len;
                     offset.startVertexID = nowProcessing;
                     writeBufferLen = 0;
+                    processed = 0;
                 }
 
                 for (int i = 0; i < vector_GetUint32(inDegree, nowProcessing); i++) {
-                    writeBuffer[writeBufferLen++] = deQueue(inWQ);
+                    push(waitingCompression, (uint64_t)deQueue(inWQ));
+                    processed++;
                 }
 
                 for (int i = 0; i < vector_GetUint32(outDegree, nowProcessing); i++) {
-                    writeBuffer[writeBufferLen++] = deQueue(outWQ);
+                    push(waitingCompression, (uint64_t)deQueue(outWQ));
+                    processed++;
                 }
+
                 nowProcessing++;
             }
         }
 
-        offset.len = writeBufferLen * 4;
+        // 必需先將 waitingCompression 裡的值全部寫進 writeBufferLen
+        for (int i = 0; i < waitingCompression->len;) {
+            i += Simple8bEncode(waitingCompression->list + i, waitingCompression->len - i, writeBuffer + writeBufferLen);
+            writeBufferLen++;
+        }
+        // reset waitingCompression
+        waitingCompression->len = 0;
+
+        offset.len = writeBufferLen << 3;
         offset.endVertexID = end - 1;
+        offset.decodedLength = processed << 2;
         write(out, writeBuffer, offset.len);
         write(outOffsetFd, &offset, sizeof(struct bufferOffset));
         offset.start = offset.start + offset.len;
         offset.startVertexID = end;
         writeBufferLen = 0;
+        processed = 0;
 
         close(inEdgeFd);
         close(outEdgeFd);
