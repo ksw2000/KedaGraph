@@ -8,8 +8,8 @@
 #include "../config/config.h"
 #include "../simple8b/encoding.h"
 #include "../time/time.h"
-#include "../util/util.h"
 #include "../util/circularQueue.h"
+#include "../util/util.h"
 #include "../vector/vector.h"
 
 int sortInIncreasingOrder(const void* a, const void* b) {
@@ -121,8 +121,6 @@ void generateEdgeList(const Vector* degree, const char* input, uint32_t vertices
     free(writeBuffer);
 }
 
-
-
 struct stack {
     uint64_t* list;
     int cap;
@@ -161,7 +159,7 @@ struct bufferOffset {
     uint32_t endVertexID;
     uint64_t start;
     uint64_t len;
-    uint64_t decodedLength;
+    uint32_t numOfPacked;
 };
 
 void mergeEdgeList(const Vector* restrict inDegree, const Vector* restrict outDegree, const char* input, uint32_t vertices, uint32_t partitions, bool align) {
@@ -181,7 +179,7 @@ void mergeEdgeList(const Vector* restrict inDegree, const Vector* restrict outDe
         .endVertexID = 0,
         .start = 0,
         .len = 0,
-        .decodedLength = 0,
+        .numOfPacked = 0,
     };
 
     char outEdgeFn[64];
@@ -260,28 +258,19 @@ void mergeEdgeList(const Vector* restrict inDegree, const Vector* restrict outDe
                     waitingCompression->len = 0;
 
                     if (align) {
-                        offset.len = writeBufferCap << 8;
-                        offset.endVertexID = nowProcessing - 1;
-                        offset.decodedLength = processed << 2;
-                        write(out, writeBuffer, offset.len);
-                        write(outOffsetFd, &offset, sizeof(struct bufferOffset));
-                        offset.start = offset.start + offset.len;
-                        offset.startVertexID = nowProcessing;
-                        writeBufferLen = 0;
-                        processed = 0;
-                        delta = 0;
+                        offset.len = writeBufferCap << 3;
                     } else {
                         offset.len = writeBufferLen << 3;
-                        offset.endVertexID = nowProcessing - 1;
-                        offset.decodedLength = processed << 2;
-                        write(out, writeBuffer, offset.len);
-                        write(outOffsetFd, &offset, sizeof(struct bufferOffset));
-                        offset.start = offset.start + offset.len;
-                        offset.startVertexID = nowProcessing;
-                        writeBufferLen = 0;
-                        processed = 0;
-                        delta = 0;
                     }
+                    offset.endVertexID = nowProcessing - 1;
+                    offset.numOfPacked = processed;
+                    write(out, writeBuffer, offset.len);
+                    write(outOffsetFd, &offset, sizeof(struct bufferOffset));
+                    offset.start = offset.start + offset.len;
+                    offset.startVertexID = nowProcessing;
+                    writeBufferLen = 0;
+                    processed = 0;
+                    delta = 0;
                 }
 
                 uint64_t tmp;
@@ -315,7 +304,7 @@ void mergeEdgeList(const Vector* restrict inDegree, const Vector* restrict outDe
 
     offset.len = writeBufferLen << 3;
     offset.endVertexID = vertices - 1;
-    offset.decodedLength = processed << 2;
+    offset.numOfPacked = processed;
     write(out, writeBuffer, offset.len);
     write(outOffsetFd, &offset, sizeof(struct bufferOffset));
 
@@ -339,7 +328,7 @@ int main() {
 
     // generateEdgeList(inDegree, input, vertices, partitions, edgeWeightUnit, "inEdges");
     // generateEdgeList(outDegree, input, vertices, partitions, edgeWeightUnit, "outEdges");
-    mergeEdgeList(inDegree, outDegree, input, vertices, partitions, true);
+    mergeEdgeList(inDegree, outDegree, input, vertices, partitions, false);
 
     vector_Close(inDegree);
     vector_Close(outDegree);
