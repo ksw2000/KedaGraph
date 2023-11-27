@@ -156,7 +156,6 @@ static inline void removeBottom(struct stack* restrict s, int len) {
 
 struct bufferOffset {
     uint32_t startVertexID;
-    uint32_t endVertexID;
     uint64_t start;
     uint64_t len;
     uint32_t numOfPacked;
@@ -176,7 +175,6 @@ void mergeEdgeList(const Vector* restrict inDegree, const Vector* restrict outDe
 
     struct bufferOffset offset = {
         .startVertexID = 0,
-        .endVertexID = 0,
         .start = 0,
         .len = 0,
         .numOfPacked = 0,
@@ -262,7 +260,6 @@ void mergeEdgeList(const Vector* restrict inDegree, const Vector* restrict outDe
                     } else {
                         offset.len = writeBufferLen << 3;
                     }
-                    offset.endVertexID = nowProcessing - 1;
                     offset.numOfPacked = processed;
                     write(out, writeBuffer, offset.len);
                     write(outOffsetFd, &offset, sizeof(struct bufferOffset));
@@ -303,7 +300,6 @@ void mergeEdgeList(const Vector* restrict inDegree, const Vector* restrict outDe
     }
 
     offset.len = writeBufferLen << 3;
-    offset.endVertexID = vertices - 1;
     offset.numOfPacked = processed;
     write(out, writeBuffer, offset.len);
     write(outOffsetFd, &offset, sizeof(struct bufferOffset));
