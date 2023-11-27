@@ -13,7 +13,17 @@ typedef struct {
     Bitmap* restrict activitiesWriter;
 } WCCChannel;
 
-void fv(uint32_t vertex, CircularQueue* edgeQueue, int inEdgesLen, int outEdgesLen, const void* channel) {
+extern inline bool scheduler(const OffsetV* restrict off, const void* restrict channel) {
+    for(int i = off->startVertexID; i <= off->endVertexID; i++){
+        if(bitmap_Get(((WCCChannel*)channel)->activitiesReader, i)){
+            return true;
+        }
+    }
+    printf("skip successful\n");
+    return false;
+}
+
+extern inline void fv(uint32_t vertex, CircularQueue* edgeQueue, int inEdgesLen, int outEdgesLen, const void* channel) {
     const WCCChannel* restrict ch = channel;
     // process inEdges
     for (uint32_t i = 0; i < inEdgesLen; i++) {
@@ -23,6 +33,7 @@ void fv(uint32_t vertex, CircularQueue* edgeQueue, int inEdgesLen, int outEdgesL
         if (labelU < labelV) {
             vector_AtomicSetUint32(ch->label, vertex, labelU);
             *(ch->activity) = *(ch->activity) + 1;
+            bitmap_Set(ch->activitiesWriter, vertex);
         }
     }
 
@@ -34,6 +45,7 @@ void fv(uint32_t vertex, CircularQueue* edgeQueue, int inEdgesLen, int outEdgesL
         if (labelU < labelV) {
             vector_AtomicSetUint32(ch->label, v, labelU);
             *(ch->activity) = *(ch->activity) + 1;
+            bitmap_Set(ch->activitiesWriter, v);
         }
     }
 }
@@ -62,8 +74,8 @@ int main() {
         .graph = g,
         .activity = &activity,
         .label = label,
-        .activitiesReader = NewBitmap(g->Partitions),
-        .activitiesWriter = NewBitmap(g->Partitions),
+        .activitiesReader = NewBitmap(g->Vertices),
+        .activitiesWriter = NewBitmap(g->Vertices),
     };
     bitmap_SetAll(channel.activitiesReader);
 
@@ -71,12 +83,12 @@ int main() {
     while (activity > 0) {
         printf("%7d: %d\n", iteration, activity);
         activity = 0;
+        streamer_ForVertexShard(streamer, scheduler, fv, &channel);
 
         // swap activitiesReader and activitiesWriter
         Bitmap* tmp = channel.activitiesReader;
         channel.activitiesReader = channel.activitiesWriter;
         channel.activitiesWriter = tmp;
-        streamer_ForVertexShard(streamer, NULL, fv, &channel);
         iteration++;
     }
     double took = time_Since(start);
@@ -94,3 +106,6 @@ int main() {
     printf("bitmap counter wcc: %d took: %fs\n", bitmap_GetSetBits(counter), took);
     return 0;
 }
+
+// LiveJournal(SSD threads=8) without scheduling
+// bitmap counter wcc: 388749 took: 3.218239s

@@ -17,8 +17,6 @@ typedef struct {
     int bottom;
 } OffsetQueue;
 
-
-
 OffsetQueue* NewOffsetQueue() {
     OffsetQueue* q = calloc(1, sizeof(OffsetQueue));
     q->list = calloc(1024, sizeof(Offset*));
@@ -38,10 +36,8 @@ extern inline void offsetQueue_Free(OffsetQueue* q){
 
 extern inline void offsetQueue_Enqueue(OffsetQueue* restrict q, Offset* off) {
     if (q->top == q->cap) {
-        Offset** new = realloc(q->list, sizeof(Offset*) * q->cap << 1);
-        assert(new != NULL);
-        // memcpy(new, q->list, q->cap * sizeof(Offset*));
-        q->list = new;
+        q->list = realloc(q->list, sizeof(Offset*) * q->cap << 1);
+        assert(q->list);
         q->cap = q->cap << 1;
     }
     q->list[q->top++] = off;
