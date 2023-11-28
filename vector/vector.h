@@ -66,6 +66,9 @@ extern inline void vector_Close(Vector* vec) {
         free(vec->data);
     }
     vec->data = NULL;
+    if (vec->filename) {
+        free(vec->filename);
+    }
 }
 
 extern inline void vector_MMapFileToMemory(Vector* vec, const char* fn) {
@@ -132,14 +135,14 @@ extern inline void vector_AtomicSetUint64(Vector* vec, uint32_t index, uint64_t 
         ;
 }
 
-extern inline uint32_t vector_GetUint32(const Vector* vec, uint32_t index) {
+extern inline uint32_t vector_GetUint32(const Vector* restrict vec, uint32_t index) {
     return ((uint32_t*)vec->data)[index];
 }
 
-extern inline float vector_GetFloat32(const Vector* vec, uint32_t index) {
+extern inline float vector_GetFloat32(const Vector* restrict vec, uint32_t index) {
     return ((float*)vec->data)[index];
 }
 
-extern inline uint64_t vector_GetUint64(const Vector* vec, uint32_t index) {
+extern inline uint64_t vector_GetUint64(const Vector* restrict vec, uint32_t index) {
     return ((uint64_t*)vec->data)[index];
 }
