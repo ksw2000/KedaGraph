@@ -64,7 +64,7 @@ int sortingInOutDegreeRatioInIncreasingOrder(const void* a, const void* b) {
     return (labelA->inDegree / ((float)(labelA->outDegree) + 1e-10)) > (labelB->inDegree / ((float)(labelB->outDegree) + 1e-10)) ? 1 : -1;
 }
 
-static inline uint32_t* renumber(const char* input, const char* output, uint32_t vertices, int threads, size_t edgeWeightUnit, uint32_t* mapper) {
+static inline uint32_t* renumber(const char* input, const char* output, uint32_t vertices, int threads, size_t edgeWeightUnit) {
     int fd = open(input, O_RDONLY, 0444);
     if (fd == -1) {
         perror("open");
@@ -75,8 +75,12 @@ static inline uint32_t* renumber(const char* input, const char* output, uint32_t
     pthread_mutex_init(&readLock, NULL);
 
     // STEP1: count inDegree and outDegree for each vertex
-    Vector* inDegree = NewVector(util_JoinPath(output, "indegree.cgraph"), true, vertices, sizeof(uint32_t));
-    Vector* outDegree = NewVector(util_JoinPath(output, "outdegree.cgraph"), true, vertices, sizeof(uint32_t));
+    char* inDegreeVectorFn = util_JoinPath(output, "indegree.cgraph");
+    char* outDegreeVectorFn = util_JoinPath(output, "outdegree.cgraph");
+    Vector* inDegree = NewVector(inDegreeVectorFn, true, vertices, sizeof(uint32_t));
+    Vector* outDegree = NewVector(outDegreeVectorFn, true, vertices, sizeof(uint32_t));
+    free(inDegreeVectorFn);
+    free(outDegreeVectorFn);
 
     void* bufferPool = calloc(threads * config.IOSIZE, 1);
     assert(bufferPool);
@@ -106,6 +110,7 @@ static inline uint32_t* renumber(const char* input, const char* output, uint32_t
     for (int i = 0; i < threads; i++) {
         pthread_join(threadList[i], NULL);
     }
+    free(threadList);
 
     uint64_t processed = 0;
     for (int i = 0; i < threads; i++) {
@@ -140,8 +145,10 @@ static inline uint32_t* renumber(const char* input, const char* output, uint32_t
 
     vector_Close(outDegree);
     vector_Close(inDegree);
+    free(outDegree);
+    free(inDegree);
 
-    mapper = calloc(vertices, sizeof(uint32_t));
+    uint32_t* mapper = calloc(vertices, sizeof(uint32_t));
     assert(mapper);
 
     uint32_t* newIDToOldIdMapper = mapper;
@@ -150,8 +157,10 @@ static inline uint32_t* renumber(const char* input, const char* output, uint32_t
         newIDToOldIdMapper[i] = labelWithDegree[i].label;
     }
 
-    FILE* newVertexIDToOldVertexIDFile = fopen(util_JoinPath(output, "nto"), "wb");
+    char* newVertexIDToOldVertexIDFilename = util_JoinPath(output, "nto");
+    FILE* newVertexIDToOldVertexIDFile = fopen(newVertexIDToOldVertexIDFilename, "wb");
     assert(newVertexIDToOldVertexIDFile);
+    free(newVertexIDToOldVertexIDFilename);
 
     fwrite(newIDToOldIdMapper, sizeof(uint32_t), vertices, newVertexIDToOldVertexIDFile);
     fclose(newVertexIDToOldVertexIDFile);
@@ -162,14 +171,17 @@ static inline uint32_t* renumber(const char* input, const char* output, uint32_t
     }
 
     // oldVertexIDToNewIDMapper
-    FILE* oldVertexIDToNewVertexIDFile = fopen(util_JoinPath(output, "otn"), "wb");
+    char* oldVertexIDToNewVertexIDFilename = util_JoinPath(output, "otn");
+    FILE* oldVertexIDToNewVertexIDFile = fopen(oldVertexIDToNewVertexIDFilename, "wb");
     assert(oldVertexIDToNewVertexIDFile);
+    free(oldVertexIDToNewVertexIDFilename);
 
     fwrite(oldIDToNewIDMapper, sizeof(uint32_t), vertices, oldVertexIDToNewVertexIDFile);
     fclose(oldVertexIDToNewVertexIDFile);
 
     close(fd);
     free(labelWithDegree);
+    free(bufferPool);
     return oldIDToNewIDMapper;
 }
 
@@ -212,18 +224,8 @@ void* generateGridRoutine(void* args) {
             const uint32_t u = mapper[*(uint32_t*)(readBuffer + i)];
             const uint32_t v = mapper[*(uint32_t*)(readBuffer + i + 4)];
 
-            // assert(u < vertices);
-            // assert(v < vertices);
-
-            // const uint32_t r = util_GetPartitionID(vertices, partitions, u);
-            // const uint32_t c = util_GetPartitionID(vertices, partitions, v);
-
-            // uint32_t uBegin, uEnd, vBegin, vEnd;
-            // util_GetPartitionRange(vertices, partitions, r, &uBegin, &uEnd);
-            // util_GetPartitionRange(vertices, partitions, c, &vBegin, &vEnd);
-
-            // assert(u >= uBegin && u < uEnd);
-            // assert(v >= vBegin && v < vEnd);
+            const uint32_t r = util_GetPartitionID(vertices, partitions, u);
+            const uint32_t c = util_GetPartitionID(vertices, partitions, v);
 
             memcpy(lineBuffer, &u, sizeof(uint32_t));
             memcpy(lineBuffer + 4, &v, sizeof(uint32_t));
@@ -258,8 +260,11 @@ void* generateGridRoutine(void* args) {
 }
 
 void generateMeta(const char* input, const char* output, uint32_t vertices, uint64_t edges, uint32_t partitions, size_t edgeWeightUnit) {
-    FILE* metaData = fopen(util_JoinPath(output, "meta"), "w");
+    char* metaFn = util_JoinPath(output, "meta");
+    FILE* metaData = fopen(metaFn, "w");
     assert(metaData);
+    free(metaFn);
+
     fprintf(metaData, "%lu %u %lu %u", edgeWeightUnit, vertices, edges, partitions);
     fclose(metaData);
 }
@@ -290,8 +295,10 @@ void generateBlocks(const char* input, const char* output, uint32_t vertices, ui
             pthread_mutex_init(&writer[i][j].lock, NULL);
             char blockFileName[64];
             sprintf(blockFileName, "block-%u-%u", i, j);
-            writer[i][j].fd = open(util_JoinPath(output, blockFileName), O_CREAT | O_RDWR, 0666);
+            char* writerFn = util_JoinPath(output, blockFileName);
+            writer[i][j].fd = open(writerFn, O_CREAT | O_RDWR, 0666);
             assert(writer[i][j].fd != -1);
+            free(writerFn);
         }
     }
 
@@ -327,6 +334,7 @@ void generateBlocks(const char* input, const char* output, uint32_t vertices, ui
     for (int i = 0; i < threads; i++) {
         pthread_join(threadList[i], NULL);
     }
+    free(threadList);
 
     // write back the non-empty buffer to the disk
     uint64_t writtenBytes = 0;
@@ -391,9 +399,9 @@ int main(int argc, char** args) {
     // char* output = "/mnt/7AE2D5D5E2D595AB/data/Twitter2010_cgraph_p48_5/";
 
     // char* input = "/home/inhpc/Documents/data/twitter2010_fmt.txt";
-    // char* output = "/home/inhpc/Documents/data/Twitter2010_cgraph_p64/";
+    // char* output = "/home/inhpc/Documents/data/Twitter2010_cgraph_p48_3/";
     char* input = "/home/inhpc/Documents/data/LiveJournal_fmt.txt";
-    char* output = "/home/inhpc/Documents/data/LiveJournal_cgraph_p4_8/";
+    char* output = "/home/inhpc/Documents/data/LiveJournal_cgraph_p4_test2/";
 
     // create output directory
     struct stat info;
@@ -424,13 +432,12 @@ int main(int argc, char** args) {
 
     const int threads = 8;
 
-    uint32_t* oldIDToNewIDMapper = NULL;
-
-    oldIDToNewIDMapper = renumber(input, output, vertices, threads, edgeWeightUnit, oldIDToNewIDMapper);
+    uint32_t* oldIDToNewIDMapper = renumber(input, output, vertices, threads, edgeWeightUnit);
     generateBlocks(input, output, vertices, partitions, threads, edgeWeightUnit, oldIDToNewIDMapper);
-    mergeBySimple8bV2(output, partitions);
-
     free(oldIDToNewIDMapper);
+
+    mergeBySimple8bV2(output, partitions, "row");
+    mergeBySimple8bV2(output, partitions, "col");
 
     return 0;
 }
