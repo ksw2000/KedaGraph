@@ -55,7 +55,7 @@ static inline bool canPack(const uint64_t* restrict src, int srcLen, int n, int 
         return true;
     }
 
-    uint64_t max = (1UL << bits) - 1;
+    uint64_t max = (1ULL << bits) - 1;
 
     for (int i = 0; i < end; i++) {
         if (src[i] > max) {
@@ -97,10 +97,10 @@ const static struct packing selector[] = {
 // the maximum value range.
 extern inline const int Simple8bEncode(const uint64_t* restrict src, int srcLen, uint64_t* restrict encoded) {
     if (canPack(src, srcLen, 240, 0)) {
-        *encoded = 0UL;
+        *encoded = 0ULL;
         return 240;
     } else if (canPack(src, srcLen, 120, 0)) {
-        *encoded = 1UL << 60;
+        *encoded = 1ULL << 60;
         return 120;
     } else if (canPack(src, srcLen, 60, 1)) {
         *encoded = pack60(src);
@@ -149,7 +149,7 @@ extern inline const int Simple8bEncode(const uint64_t* restrict src, int srcLen,
         fprintf(stderr, "value out of bounds\n");
         assert(false);
     }
-    *encoded = 0UL;
+    *encoded = 0ULL;
     return 0;
 }
 
@@ -169,7 +169,7 @@ static inline uint64_t pack120(const uint64_t* restrict src) {
 }
 
 static inline uint64_t pack60(const uint64_t* restrict src) {
-    return 2UL << 60 |
+    return 2ULL << 60 |
            src[0] |
            src[1] << 1 |
            src[2] << 2 |
@@ -233,7 +233,7 @@ static inline uint64_t pack60(const uint64_t* restrict src) {
 }
 
 static inline uint64_t pack30(const uint64_t* restrict src) {
-    return 3UL << 60 |
+    return 3ULL << 60 |
            src[0] |
            src[1] << 2 |
            src[2] << 4 |
@@ -267,7 +267,7 @@ static inline uint64_t pack30(const uint64_t* restrict src) {
 }
 
 static inline uint64_t pack20(const uint64_t* restrict src) {
-    return 4UL << 60 |
+    return 4ULL << 60 |
            src[0] |
            src[1] << 3 |
            src[2] << 6 |
@@ -291,7 +291,7 @@ static inline uint64_t pack20(const uint64_t* restrict src) {
 }
 
 static inline uint64_t pack15(const uint64_t* restrict src) {
-    return 5UL << 60 |
+    return 5ULL << 60 |
            src[0] |
            src[1] << 4 |
            src[2] << 8 |
@@ -310,7 +310,7 @@ static inline uint64_t pack15(const uint64_t* restrict src) {
 }
 
 static inline uint64_t pack12(const uint64_t* restrict src) {
-    return 6UL << 60 |
+    return 6ULL << 60 |
            src[0] |
            src[1] << 5 |
            src[2] << 10 |
@@ -326,7 +326,7 @@ static inline uint64_t pack12(const uint64_t* restrict src) {
 }
 
 static inline uint64_t pack10(const uint64_t* restrict src) {
-    return 7UL << 60 |
+    return 7ULL << 60 |
            src[0] |
            src[1] << 6 |
            src[2] << 12 |
@@ -340,7 +340,7 @@ static inline uint64_t pack10(const uint64_t* restrict src) {
 }
 
 static inline uint64_t pack8(const uint64_t* restrict src) {
-    return 8UL << 60 |
+    return 8ULL << 60 |
            src[0] |
            src[1] << 7 |
            src[2] << 14 |
@@ -352,7 +352,7 @@ static inline uint64_t pack8(const uint64_t* restrict src) {
 }
 
 static inline uint64_t pack7(const uint64_t* restrict src) {
-    return 9UL << 60 |
+    return 9ULL << 60 |
            src[0] |
            src[1] << 8 |
            src[2] << 16 |
@@ -363,7 +363,7 @@ static inline uint64_t pack7(const uint64_t* restrict src) {
 }
 
 static inline uint64_t pack6(const uint64_t* restrict src) {
-    return 10UL << 60 |
+    return 10ULL << 60 |
            src[0] |
            src[1] << 10 |
            src[2] << 20 |
@@ -373,7 +373,7 @@ static inline uint64_t pack6(const uint64_t* restrict src) {
 }
 
 static inline uint64_t pack5(const uint64_t* restrict src) {
-    return 11UL << 60 |
+    return 11ULL << 60 |
            src[0] |
            src[1] << 12 |
            src[2] << 24 |
@@ -382,7 +382,7 @@ static inline uint64_t pack5(const uint64_t* restrict src) {
 }
 
 static inline uint64_t pack4(const uint64_t* restrict src) {
-    return 12UL << 60 |
+    return 12ULL << 60 |
            src[0] |
            src[1] << 15 |
            src[2] << 30 |
@@ -390,20 +390,20 @@ static inline uint64_t pack4(const uint64_t* restrict src) {
 }
 
 static inline uint64_t pack3(const uint64_t* restrict src) {
-    return 13UL << 60 |
+    return 13ULL << 60 |
            src[0] |
            src[1] << 20 |
            src[2] << 40;
 }
 
 static inline uint64_t pack2(const uint64_t* restrict src) {
-    return 14UL << 60 |
+    return 14ULL << 60 |
            src[0] |
            src[1] << 30;
 }
 
 static inline uint64_t pack1(const uint64_t* restrict src) {
-    return 15UL << 60 |
+    return 15ULL << 60 |
            src[0];
 }
 
