@@ -58,6 +58,7 @@ Vector* NewVector(const char* restrict filename, bool inMemory, size_t len, size
     return vec;
 }
 
+// unmap or free vec->data and then free(vec)
 extern inline void vector_Close(Vector* vec) {
     if (!vec->inMemory) {
         // munmap() returns 0 if successful

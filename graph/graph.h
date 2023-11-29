@@ -8,7 +8,6 @@
 #include <string.h>
 #include <unistd.h>  // read() write() pread()
 
-#include "../bitmap/bitmap.h"
 #include "../config/config.h"
 #include "../simple8b/decoding32.h"
 #include "../util/circularQueue.h"
@@ -34,10 +33,6 @@ typedef struct {
     uint64_t Edges;
     char* dataDirectory;
     CompressScheme compressScheme;
-    // used for reading edges
-    uint32_t threads;
-    void* bufferInHeap;
-    pthread_t* threadList;
 } Graph;
 
 typedef enum orientation {
@@ -79,18 +74,20 @@ typedef enum orientation {
 // column_offset
 // 0 8-byte fileSize(grid_0_0) + 8-byte [fileSize(grid_0_0)+fileSize(grid_1_0)] + ...
 
-Graph* NewGraph(const char* restrict dir, CompressScheme compressScheme, int threads) {
+Graph* NewGraph(const char* restrict dir, CompressScheme compressScheme) {
     int edgeType;
     uint32_t vertices, partitions;
     uint64_t edges;
 
     // open meta file
     // read metadata from dir/meta
-    FILE* f = fopen(util_JoinPath(dir, "meta"), "r");
+    char* metaFn = util_JoinPath(dir, "meta");
+    FILE* f = fopen(metaFn, "r");
     if (f == NULL) {
         perror("fopen");
         exit(EXIT_FAILURE);
     }
+    free(metaFn);
 
     // read meta file
     int n = fscanf(f, "%d %u %lu %u", &edgeType, &vertices, &edges, &partitions);
@@ -105,14 +102,11 @@ Graph* NewGraph(const char* restrict dir, CompressScheme compressScheme, int thr
     g->Edges = edges;
     g->Partitions = partitions;
     g->compressScheme = compressScheme;
-
-    // allocate buffer according to the threads
-    g->threads = threads;
-    g->threadList = calloc(threads, sizeof(pthread_t));
-    g->bufferInHeap = calloc(1, config.IOSIZE * threads);
-    assert(g->bufferInHeap);
-
     return g;
+}
+
+extern inline void graph_Free(Graph* restrict g) {
+    free(g->dataDirectory);
 }
 
 extern inline uint32_t graph_GetPartitionID(const Graph* restrict g, uint32_t vertexID) {
@@ -348,32 +342,39 @@ const offsetStateFlag offsetState_done = 2;
 
 typedef struct {
     Graph* g;
-    pthread_mutex_t* lock;
+    pthread_mutex_t lock;
     OffsetQueue* offsets;
     offsetStateFlag* offsetStates;
     int* offsetShardLevelUnDoneNumber;
     int fd;
+    int threads;
+    pthread_t* threadList;
+    void* bufferInHeap;
 } PrimaryGridStreamer;
 
-extern inline PrimaryGridStreamer* graph_NewPrimaryGridStreamer(Graph* restrict g, Orient orientation) {
+extern inline PrimaryGridStreamer* graph_NewPrimaryGridStreamer(Graph* restrict g, Orient orientation, int threads) {
     PrimaryGridStreamer* streamer = calloc(1, sizeof(PrimaryGridStreamer));
     streamer->g = g;
     streamer->offsets = graph_loadOffset(g, orientation);
     streamer->fd = graph_openEdgesFile(g, orientation);  // open fd in this function
-    streamer->lock = malloc(sizeof(pthread_mutex_t));
-    pthread_mutex_init(streamer->lock, NULL);
+    pthread_mutex_init(&streamer->lock, NULL);
     streamer->offsetStates = calloc(offsetQueue_Len(streamer->offsets), sizeof(offsetStateFlag));
     streamer->offsetShardLevelUnDoneNumber = calloc(g->Partitions, sizeof(int));
+    streamer->threads = threads;
+    streamer->threadList = calloc(threads, sizeof(pthread_t));
+    streamer->bufferInHeap = malloc(config.IOSIZE * threads);
+    assert(streamer->bufferInHeap);
     return streamer;
 }
 
 extern inline void streamer_FreePrimaryGridStreamer(PrimaryGridStreamer* streamer) {
-    free(streamer->lock);
+    pthread_mutex_destroy(&streamer->lock);
     offsetQueue_Free(streamer->offsets);
     close(streamer->fd);
     free(streamer->offsetStates);
     free(streamer->offsetShardLevelUnDoneNumber);
-    free(streamer);
+    free(streamer->threadList);
+    free(streamer->bufferInHeap);
 }
 
 typedef struct {
@@ -400,16 +401,9 @@ extern inline void streamer_ForPrimaryGrids(PrimaryGridStreamer* restrict stream
         streamer->offsetShardLevelUnDoneNumber[streamer->offsets->list[i]->mainAxis]++;
     }
 
-    // for (uint32_t i = 0; i < streamer->g->Partitions; i++) {
-    //     printf("[%u]=%d ", i, streamer->offsetShardLevelUnDoneNumber[i]);
-    // }
-    // for (uint32_t i = 0; i < streamer->g->Partitions; i++) {
-    //     printf("[%u]=%d ", i, streamer->offsetShardLevelUnDoneNumberForIntraPartition[i]);
-    // }
-    // printf("\n");
-
-    for (int i = 0; i < streamer->g->threads; i++) {
-        PrimaryGridArgs* channelSender = calloc(1, sizeof(PrimaryGridArgs));
+    PrimaryGridArgs* channelSenderList = calloc(streamer->threads, sizeof(PrimaryGridArgs));
+    for (int i = 0; i < streamer->threads; i++) {
+        PrimaryGridArgs* channelSender = channelSenderList + i;
         channelSender->tid = i;
         channelSender->streamer = streamer;
         channelSender->channel = channel;
@@ -424,15 +418,16 @@ extern inline void streamer_ForPrimaryGrids(PrimaryGridStreamer* restrict stream
                 fprintf(stderr, "@Not implemented");
                 break;
             case Compress_Simple8b2:
-                pthread_create(streamer->g->threadList + i, NULL, forEachPrimaryGrid, channelSender);
+                pthread_create(streamer->threadList + i, NULL, forEachPrimaryGrid, channelSender);
                 break;
             default:
                 assert(false);
         }
     }
-    for (int i = 0; i < streamer->g->threads; i++) {
-        pthread_join(streamer->g->threadList[i], NULL);
+    for (int i = 0; i < streamer->threads; i++) {
+        pthread_join(streamer->threadList[i], NULL);
     }
+    free(channelSenderList);
 }
 
 extern inline void streamer_ForSecondaryGrids(PrimaryGridStreamer* restrict streamer,
@@ -440,8 +435,9 @@ extern inline void streamer_ForSecondaryGrids(PrimaryGridStreamer* restrict stre
                                               void forEachGrid(const Offset* off, const void* edgeList, int edgeListLen, const void* channel),
                                               const void* channel) {
     offsetQueue_StartRead(streamer->offsets);
-    for (int i = 0; i < streamer->g->threads; i++) {
-        PrimaryGridArgs* channelSender = calloc(1, sizeof(PrimaryGridArgs));
+    PrimaryGridArgs* channelSenderList = calloc(streamer->threads, sizeof(PrimaryGridArgs));
+    for (int i = 0; i < streamer->threads; i++) {
+        PrimaryGridArgs* channelSender = channelSenderList + i;
         channelSender->tid = i;
         channelSender->channel = channel;
         channelSender->streamer = streamer;
@@ -454,7 +450,7 @@ extern inline void streamer_ForSecondaryGrids(PrimaryGridStreamer* restrict stre
                 fprintf(stderr, "@Not implemented");
                 break;
             case Compress_Simple8b2:
-                pthread_create(streamer->g->threadList + i, NULL, forEachSecondaryGrid, channelSender);
+                pthread_create(streamer->threadList + i, NULL, forEachSecondaryGrid, channelSender);
                 break;
             default:
                 assert(false);
@@ -462,14 +458,15 @@ extern inline void streamer_ForSecondaryGrids(PrimaryGridStreamer* restrict stre
         }
     }
 
-    for (int i = 0; i < streamer->g->threads; i++) {
-        pthread_join(streamer->g->threadList[i], NULL);
+    for (int i = 0; i < streamer->threads; i++) {
+        pthread_join(streamer->threadList[i], NULL);
     }
+    free(channelSenderList);
 }
 
 void* forEachPrimaryGrid(void* receiver) {
     PrimaryGridArgs* args = receiver;
-    const PrimaryGridStreamer* streamer = args->streamer;
+    PrimaryGridStreamer* streamer = args->streamer;
     const Graph* g = args->streamer->g;
     const OffsetQueue* offsets = streamer->offsets;
     offsetStateFlag* offsetStates = streamer->offsetStates;
@@ -480,14 +477,14 @@ void* forEachPrimaryGrid(void* receiver) {
     // -1: some threads is processing the afterProcessingShardFunction
     // -2: afterProcessingShardFunction is done
 
-    void* buffer = g->bufferInHeap + config.IOSIZE * args->tid;
+    void* buffer = streamer->bufferInHeap + config.IOSIZE * args->tid;
 
     while (true) {
         // find the grid that can be processed
         int offID = -1;
         int doAfterProcessingAShardFunction = -1;
 
-        pthread_mutex_lock(streamer->lock);
+        pthread_mutex_lock(&streamer->lock);
         for (int i = 0; i < g->Partitions; i++) {
             // register that `afterProcessingAShardFunction` is now being processing
             if (offsetShardLevelUnDoneNumber[i] == 0) {
@@ -518,7 +515,7 @@ void* forEachPrimaryGrid(void* receiver) {
             }
         }
 
-        pthread_mutex_unlock(streamer->lock);
+        pthread_mutex_unlock(&streamer->lock);
 
         if (offID == -1 && doAfterProcessingAShardFunction == -1) {
             break;
@@ -533,9 +530,9 @@ void* forEachPrimaryGrid(void* receiver) {
             }
 
             // register that `doAfterProcessingAShardFunction` is done
-            pthread_mutex_lock(streamer->lock);
+            pthread_mutex_lock(&streamer->lock);
             offsetShardLevelUnDoneNumber[doAfterProcessingAShardFunction]--;
-            pthread_mutex_unlock(streamer->lock);
+            pthread_mutex_unlock(&streamer->lock);
         }
 
         if (offID >= 0) {
@@ -550,11 +547,11 @@ void* forEachPrimaryGrid(void* receiver) {
             }
 
             // register that `forEachGrid` is done
-            pthread_mutex_lock(streamer->lock);
+            pthread_mutex_lock(&streamer->lock);
             // printf("done block-%u-%u id = %u\n", off->crossAxis, off->mainAxis, off->offsetID);
             offsetStates[offID] = offsetState_done;
             offsetShardLevelUnDoneNumber[off->mainAxis]--;
-            pthread_mutex_unlock(streamer->lock);
+            pthread_mutex_unlock(&streamer->lock);
         }
     }
     return NULL;
@@ -562,15 +559,14 @@ void* forEachPrimaryGrid(void* receiver) {
 
 void* forEachSecondaryGrid(void* receiver) {
     PrimaryGridArgs* args = receiver;
-    const PrimaryGridStreamer* streamer = args->streamer;
-    const Graph* g = args->streamer->g;
+    PrimaryGridStreamer* streamer = args->streamer;
 
-    void* buffer = g->bufferInHeap + config.IOSIZE * args->tid;
+    void* buffer = streamer->bufferInHeap + config.IOSIZE * args->tid;
 
     Offset* off = NULL;
-    pthread_mutex_lock(streamer->lock);
+    pthread_mutex_lock(&streamer->lock);
     off = offsetQueue_Read(streamer->offsets);
-    pthread_mutex_unlock(streamer->lock);
+    pthread_mutex_unlock(&streamer->lock);
 
     for (; off;) {
         if (off->mainAxis <= off->crossAxis) {
@@ -582,9 +578,9 @@ void* forEachSecondaryGrid(void* receiver) {
                 }
             }
         }
-        pthread_mutex_lock(streamer->lock);
+        pthread_mutex_lock(&streamer->lock);
         off = offsetQueue_Read(streamer->offsets);
-        pthread_mutex_unlock(streamer->lock);
+        pthread_mutex_unlock(&streamer->lock);
     }
     return NULL;
 }
@@ -594,27 +590,33 @@ void* forEachSecondaryGrid(void* receiver) {
 void* forEachGrid(void*);
 
 typedef struct {
-    pthread_mutex_t* lock;
+    pthread_mutex_t lock;
     OffsetQueue* offsets;
     int fd;
     const Graph* g;
+    int threads;
+    pthread_t* threadList;
+    void* bufferInHeap;
 } GridStreamer;
 
-extern inline GridStreamer* streamer_NewGridStreamer(const Graph* g, Orient orientation) {
+extern inline GridStreamer* streamer_NewGridStreamer(const Graph* g, Orient orientation, int threads) {
     GridStreamer* streamer = calloc(1, sizeof(GridStreamer));
     streamer->g = g;
     streamer->offsets = graph_loadOffset(g, orientation);
     streamer->fd = graph_openEdgesFile(g, orientation);  // open fd in this function
-    streamer->lock = malloc(sizeof(pthread_mutex_t));
-    pthread_mutex_init(streamer->lock, NULL);
+    pthread_mutex_init(&streamer->lock, NULL);
+    streamer->threads = threads;
+    streamer->threadList = calloc(threads, sizeof(pthread_t));
+    streamer->bufferInHeap = malloc(config.IOSIZE * threads);
+    assert(streamer->bufferInHeap);
     return streamer;
 }
 
 extern inline void streamer_FreeGridStreamer(GridStreamer* streamer) {
-    free(streamer->lock);
+    pthread_mutex_destroy(&streamer->lock);
     offsetQueue_Free(streamer->offsets);
     close(streamer->fd);
-    free(streamer);
+    free(streamer->threadList);
 }
 
 typedef struct {
@@ -630,13 +632,14 @@ extern inline void streamer_ForEachGrid(GridStreamer* streamer,
                                         void fg(const Offset* off, const void* edgeList, int edgeListLen, const void* channel),
                                         const void* channel) {
     offsetQueue_StartRead(streamer->offsets);
-    for (int i = 0; i < streamer->g->threads; i++) {
-        GridArgs* _channel = calloc(1, sizeof(GridArgs));
-        _channel->tid = i;
-        _channel->channel = channel;
-        _channel->streamer = streamer;
-        _channel->scheduler = scheduler;
-        _channel->fg = fg;
+    GridArgs* channelSenderList = calloc(streamer->threads, sizeof(GridArgs));
+    for (int i = 0; i < streamer->threads; i++) {
+        GridArgs* channelSender = channelSenderList + i;
+        channelSender->tid = i;
+        channelSender->channel = channel;
+        channelSender->streamer = streamer;
+        channelSender->scheduler = scheduler;
+        channelSender->fg = fg;
         switch (streamer->g->compressScheme) {
             case Compress_None:
                 printf("@deprecated\n");
@@ -644,7 +647,7 @@ extern inline void streamer_ForEachGrid(GridStreamer* streamer,
                 break;
             case Compress_VarLen3:
             case Compress_Simple8b2:
-                pthread_create(streamer->g->threadList + i, NULL, forEachGrid, _channel);
+                pthread_create(streamer->threadList + i, NULL, forEachGrid, channelSender);
                 break;
             default:
                 assert(false);
@@ -652,21 +655,22 @@ extern inline void streamer_ForEachGrid(GridStreamer* streamer,
         }
     }
 
-    for (int i = 0; i < streamer->g->threads; i++) {
-        pthread_join(streamer->g->threadList[i], NULL);
+    for (int i = 0; i < streamer->threads; i++) {
+        pthread_join(streamer->threadList[i], NULL);
     }
+
+    free(channelSenderList);
 }
 
 void* forEachGrid(void* receiver) {
     GridArgs* args = receiver;
-    const GridStreamer* streamer = args->streamer;
-    const Graph* g = args->streamer->g;
-    void* buffer = g->bufferInHeap + config.IOSIZE * args->tid;
+    GridStreamer* streamer = args->streamer;
+    void* buffer = streamer->bufferInHeap + config.IOSIZE * args->tid;
 
     Offset* off = NULL;
-    pthread_mutex_lock(streamer->lock);
+    pthread_mutex_lock(&streamer->lock);
     off = offsetQueue_Read(streamer->offsets);
-    pthread_mutex_unlock(streamer->lock);
+    pthread_mutex_unlock(&streamer->lock);
 
     while (off) {
         if (!args->scheduler || args->scheduler(off, args->channel)) {
@@ -677,9 +681,9 @@ void* forEachGrid(void* receiver) {
             }
         }
 
-        pthread_mutex_lock(streamer->lock);
+        pthread_mutex_lock(&streamer->lock);
         off = offsetQueue_Read(streamer->offsets);
-        pthread_mutex_unlock(streamer->lock);
+        pthread_mutex_unlock(&streamer->lock);
     }
     return NULL;
 }
@@ -687,31 +691,37 @@ void* forEachGrid(void* receiver) {
 // ------------------------------ STRATEGY3 ------------------------------
 
 typedef struct {
-    pthread_mutex_t* lock;
     OffsetVQueue* offsets;
     int fd;
     const Graph* g;
     Vector* inDegree;
     Vector* outDegree;
+    pthread_mutex_t lock;
+    int threads;
+    pthread_t* threadList;
+    void* bufferInHeap;
 } VertexStreamer;
 
 typedef struct {
     uint32_t startVertexID;
+    uint32_t numOfPacked;
     uint64_t start;
     uint64_t len;
-    uint32_t numOfPacked;
 } vertexOffset;
 
-extern inline VertexStreamer* graph_NewVertexStreamer(Graph* g, Vector* inDegree, Vector* outDegree) {
+extern inline VertexStreamer* graph_NewVertexStreamer(Graph* g, Vector* inDegree, Vector* outDegree, int threads) {
     VertexStreamer* streamer = calloc(1, sizeof(VertexStreamer));
     assert(streamer);
+
     streamer->g = g;
     streamer->inDegree = inDegree;
     streamer->outDegree = outDegree;
     streamer->offsets = NewOffsetVQueue();
 
-    FILE* f = fopen(util_JoinPath(g->dataDirectory, "vertex-compressed-offset"), "rb");
+    char* vertexOffsetFn = util_JoinPath(g->dataDirectory, "vertex-compressed-offset");
+    FILE* f = fopen(vertexOffsetFn, "rb");
     assert(f);
+    free(vertexOffsetFn);
 
     vertexOffset buffer;
     OffsetV* preOff = NULL;
@@ -734,19 +744,26 @@ extern inline VertexStreamer* graph_NewVertexStreamer(Graph* g, Vector* inDegree
     }
     fclose(f);
 
-    streamer->fd = open(util_JoinPath(g->dataDirectory, "vertex-compressed"), O_RDONLY);
+    char* streamFn = util_JoinPath(g->dataDirectory, "vertex-compressed");
+    streamer->fd = open(streamFn, O_RDONLY);
     assert(streamer->fd != -1);
-    streamer->lock = malloc(sizeof(pthread_mutex_t));
-    pthread_mutex_init(streamer->lock, NULL);
+    free(streamFn);
+
+    pthread_mutex_init(&streamer->lock, NULL);
+    streamer->threadList = calloc(threads, sizeof(pthread_t));
+    streamer->threads = threads;
+    streamer->bufferInHeap = malloc(config.IOSIZE * threads);
+    assert(streamer->bufferInHeap);
 
     return streamer;
 }
 
 extern inline void streamer_FreeVertexStreamer(VertexStreamer* streamer) {
-    free(streamer->lock);
+    free(streamer->threadList);
+    pthread_mutex_destroy(&streamer->lock);
     offsetVQueue_Free(streamer->offsets);
     close(streamer->fd);
-    free(streamer);
+    free(streamer->bufferInHeap);
 }
 
 typedef struct {
@@ -764,32 +781,33 @@ extern inline void streamer_ForVertexShard(VertexStreamer* restrict streamer,
                                            void (*fv)(uint32_t vertex, CircularQueue* edgeQueue, int inEdgesLen, int outEdgesLen, const void* channel),
                                            const void* channel) {
     offsetVQueue_StartRead(streamer->offsets);
-    for (int i = 0; i < streamer->g->threads; i++) {
-        VertexStreamerGridArgs* channelSender = calloc(1, sizeof(VertexStreamerGridArgs));
+    VertexStreamerGridArgs* channelSenderList = calloc(streamer->threads, sizeof(VertexStreamerGridArgs));
+    for (int i = 0; i < streamer->threads; i++) {
+        VertexStreamerGridArgs* channelSender = channelSenderList + i;
         channelSender->tid = i;
         channelSender->channel = channel;
         channelSender->streamer = streamer;
         channelSender->scheduler = scheduler;
         channelSender->fv = fv;
-        pthread_create(streamer->g->threadList + i, NULL, forEachVertexShard, channelSender);
+        pthread_create(streamer->threadList + i, NULL, forEachVertexShard, channelSender);
     }
 
-    for (int i = 0; i < streamer->g->threads; i++) {
-        pthread_join(streamer->g->threadList[i], NULL);
+    for (int i = 0; i < streamer->threads; i++) {
+        pthread_join(streamer->threadList[i], NULL);
     }
+    free(channelSenderList);
 }
 
 void* forEachVertexShard(void* receiver) {
     VertexStreamerGridArgs* args = receiver;
-    const VertexStreamer* streamer = args->streamer;
-    const Graph* g = args->streamer->g;
-    void* buffer = g->bufferInHeap + config.IOSIZE * args->tid;
+    VertexStreamer* streamer = args->streamer;
+    void* buffer = streamer->bufferInHeap + config.IOSIZE * args->tid;
     CircularQueue* q = NewCircularQueue(1024);
 
     OffsetV* off = NULL;
-    pthread_mutex_lock(streamer->lock);
+    pthread_mutex_lock(&streamer->lock);
     off = offsetVQueue_Read(streamer->offsets);
-    pthread_mutex_unlock(streamer->lock);
+    pthread_mutex_unlock(&streamer->lock);
 
     while (off) {
         if (!args->scheduler || args->scheduler(off, args->channel)) {
@@ -821,6 +839,7 @@ void* forEachVertexShard(void* receiver) {
 
                         // consumer next
                         v++;
+                        if (v > off->endVertexID) break;
                         inEdges = vector_GetUint32(streamer->inDegree, v);
                         outEdges = vector_GetUint32(streamer->outDegree, v);
                     }
@@ -828,9 +847,9 @@ void* forEachVertexShard(void* receiver) {
             }
         }
 
-        pthread_mutex_lock(streamer->lock);
+        pthread_mutex_lock(&streamer->lock);
         off = offsetVQueue_Read(streamer->offsets);
-        pthread_mutex_unlock(streamer->lock);
+        pthread_mutex_unlock(&streamer->lock);
     }
 
     circularQueue_Free(q);

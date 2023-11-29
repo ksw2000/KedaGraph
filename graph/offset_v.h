@@ -65,3 +65,12 @@ extern inline OffsetV* offsetVQueue_Read(OffsetVQueue* restrict q) {
 extern inline int offsetVQueue_Len(const OffsetVQueue* restrict q) {
     return q->top;
 }
+
+extern inline int offsetVQueue_GetVertexIDInWhichOffsetID(const OffsetVQueue* restrict q, uint32_t v){
+    for(int i = 1; i < q->top; i++){
+        if(q->list[i]->startVertexID > v){
+            return i - 1;
+        }
+    }
+    return q->top - 1;
+}

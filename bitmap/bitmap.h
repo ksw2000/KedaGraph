@@ -21,6 +21,10 @@ extern Bitmap* NewBitmap(uint32_t length) {
     return map;
 }
 
+extern Bitmap* bitmap_Free(Bitmap* restrict b){
+    free(b->bytes);
+}
+
 extern inline uint64_t bitmap_Get(const Bitmap* restrict b, uint32_t index) {
     return b->bytes[index >> 6] >> (index & 63) & 1ULL;
 }
