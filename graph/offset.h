@@ -26,12 +26,11 @@ OffsetQueue* NewOffsetQueue() {
     return q;
 }
 
-extern inline void offsetQueue_Free(OffsetQueue* q){
-    for(int i = 0; i < q->top; i++){
+extern inline void offsetQueue_Free(OffsetQueue* q) {
+    for (int i = 0; i < q->top; i++) {
         free(q->list[i]);
     }
     free(q->list);
-    free(q);
 }
 
 extern inline void offsetQueue_Enqueue(OffsetQueue* restrict q, Offset* off) {
@@ -43,11 +42,15 @@ extern inline void offsetQueue_Enqueue(OffsetQueue* restrict q, Offset* off) {
     q->list[q->top++] = off;
 }
 
-extern inline Offset* offsetQueue_Dequeue(OffsetQueue* restrict q) {
-    if (q->top == 0) return NULL;
+// if get is non-null, copy the last element of q to the get
+extern inline void offsetQueue_Dequeue(OffsetQueue* restrict q, Offset* get) {
+    if (q->top == 0) return;
     Offset* off = q->list[q->top - 1];
     q->top--;
-    return off;
+    if (get) {
+        memcpy(get, off, sizeof(Offset));
+    }
+    free(off);
 }
 
 extern inline void offsetQueue_StartRead(OffsetQueue* restrict q) {
@@ -62,6 +65,6 @@ extern inline Offset* offsetQueue_Read(OffsetQueue* restrict q) {
     return ret;
 }
 
-extern inline int offsetQueue_Len(const OffsetQueue* restrict q){
+extern inline int offsetQueue_Len(const OffsetQueue* restrict q) {
     return q->top;
 }

@@ -35,7 +35,8 @@ typedef struct {
 
 static inline void postProcessForEachShard(uint32_t vertexIDBegin, uint32_t vertexIDEnd, const void* channel) {
     const PRChannel* ch = channel;
-    for (uint32_t i = vertexIDBegin; i <= vertexIDEnd; i++) {
+    // not include vertexIDEnd
+    for (uint32_t i = vertexIDBegin; i < vertexIDEnd; i++) {
         float sum = vector_GetFloat32(ch->sum, i);
         float degree = (float)vector_GetUint32(ch->degree, i);
         vector_SetFloat32(ch->sum, i, (.15f + .85f * sum) / degree);
@@ -76,25 +77,38 @@ extern inline void fgSecondary(const Offset* off, const void* rawEdgeList, int r
 int main(int argc, char** args) {
     // config
     const int iterations = 10;
-    const char* input = "/home/inhpc/Documents/data/Twitter2010_cgraph_p32_r/";
+    const char* input = LiveJournalCGraphP4;
+    const int threads = 8;
     printf("input = %s\n", input);
 
     // declare graph and vectors
-    Graph* g = NewGraph(input, Compress_Simple8b2, 8);
+    Graph* g = NewGraph(input, Compress_Simple8b2);
     const int vertices = g->Vertices;
 
-    Vector* degree = NewVector(util_JoinPath(input, "degree.lumoslike.cgraph"), true, vertices, sizeof(uint32_t));
-    Vector* pagerank = NewVector(util_JoinPath(input, "pagerank.v.lumoslike.cgraph"), true, vertices, sizeof(float));
-    Vector* sum = NewVector(util_JoinPath(input, "sum.lumoslike.cgraph"), true, vertices, sizeof(float));
-    Vector* sumSecond = NewVector(util_JoinPath(input, "sum.second.lumoslike.cgraph"), true, vertices, sizeof(float));
+    char* degreeVectorFn = util_JoinPath(input, "degree.lumoslike.cgraph");
+    Vector* degree = NewVector(degreeVectorFn, true, vertices, sizeof(uint32_t));
+    free(degreeVectorFn);
+
+    char* pagerankVectorFn = util_JoinPath(input, "pagerank.v.lumoslike.cgraph");
+    Vector* pagerank = NewVector(pagerankVectorFn, true, vertices, sizeof(float));
+    free(pagerankVectorFn);
+
+    char* sumVectorFn = util_JoinPath(input, "sum.lumoslike.cgraph");
+    Vector* sum = NewVector(sumVectorFn, true, vertices, sizeof(float));
+    free(sumVectorFn);
+
+    char* sumSecondVectorFn = util_JoinPath(input, "sum.second.lumoslike.cgraph");
+    Vector* sumSecond = NewVector(sumSecondVectorFn, true, vertices, sizeof(float));
+    free(sumSecondVectorFn);
 
     // initialize
     double start = time_Now();
 
     // counting degree
-    GridStreamer* streamer = streamer_NewGridStreamer(g, SourceOrient);
+    GridStreamer* streamer = streamer_NewGridStreamer(g, SourceOrient, threads);
     streamer_ForEachGrid(streamer, NULL, fgCountDegree, degree);
     streamer_FreeGridStreamer(streamer);
+    free(streamer);
 
     // initialize pagerank
     for (int i = 0; i < vertices; i++) {
@@ -112,7 +126,7 @@ int main(int argc, char** args) {
         .sumSecond = sumSecond,
     };
 
-    PrimaryGridStreamer* primaryGridStreamer = graph_NewPrimaryGridStreamer(g, DestinationOrient);
+    PrimaryGridStreamer* primaryGridStreamer = graph_NewPrimaryGridStreamer(g, DestinationOrient, threads);
     for (int i = 0; i < iterations; i++) {
         if (i % 2 == 0) {
             double startPrimary = time_Now();
@@ -128,7 +142,6 @@ int main(int argc, char** args) {
         } else {
             double startSecondary = time_Now();
             streamer_ForSecondaryGrids(primaryGridStreamer, NULL, fgSecondary, &channel);
-            // graph_ForEachGrid(g, DestinationOrient, &channel, fgSecondaryScheduler, fgSecondary);
             if (i != iterations - 1) {
                 for (int j = 0; j < vertices; j++) {
                     float sumJ = vector_GetFloat32(sum, j);
@@ -150,9 +163,14 @@ int main(int argc, char** args) {
 
     printf("%d iterations of pagerank took %.2f seconds\n", iterations, time_Since(start));
     streamer_FreePrimaryGridStreamer(primaryGridStreamer);
+    free(primaryGridStreamer);
 
     vector_Close(sum);
+    free(sum);
+    vector_Close(sumSecond);
+    free(sumSecond);
     vector_Close(degree);
+    free(degree);
 
     // Vector* newVertexIDToOldVertexID = NewVector("", true, g->Vertices, sizeof(uint32_t));
     // vector_MMapFileToMemory(newVertexIDToOldVertexID, util_JoinPath(input, "nto"));
@@ -167,6 +185,9 @@ int main(int argc, char** args) {
 
     // vector_InMemoryToMMapFile(pagerank);
     vector_Close(pagerank);
+    free(pagerank);
+    graph_Free(g);
+    free(g);
 
     return 0;
 }

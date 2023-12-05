@@ -3,9 +3,10 @@
 #include "graph/graph.h"
 #include "simple8b/decoding32.h"
 #include "time/time.h"
+#include "bitmap/bitmap.h"
 
-const char* LiveJournal = "/home/inhpc/Documents/data/LiveJournalLUMOS/";
-const char* Twitter2010 = "/home/inhpc/Documents/data/Twitter2010/";
+const char* LiveJournal = "/home/inhpc/Documents/data/LiveJournal_cgraph_p4/";
+const char* Twitter2010 = "/home/inhpc/Documents/data/Twitter2010_cgraph_p48_3/";
 const char* LiveJournalHDD = "/mnt/7AE2D5D5E2D595AB/data/LiveJournal/";
 const char* Twitter2010HDD = "/mnt/7AE2D5D5E2D595AB/data/Twitter2010/Twitter2010/";
 
@@ -40,19 +41,21 @@ extern inline void fg(const Offset* off, const void* rawEdgeList, int rawEdgeLis
 };
 
 int main() {
-    const char* input = LiveJournal;
-    Graph* g = NewGraph(input, Compress_Simple8b2, 8);
+    const char* input = Twitter2010;
+    Graph* g = NewGraph(input, Compress_Simple8b2);
 
     // label
-    Vector* label = NewVector(util_JoinPath(input, "label.simple8b2.cgraph"), true, g->Vertices, 4);
+    char* labelVectorFn = util_JoinPath(input, "label.simple8b2.cgraph");
+    Vector* label = NewVector(labelVectorFn, true, g->Vertices, 4);
     for (int i = 0; i < g->Vertices; i++) {
         vector_SetUint32(label, i, i);
     }
+    free(labelVectorFn);
 
     // initialize
     double start = time_Now();
 
-    GridStreamer* streamer = streamer_NewGridStreamer(g, DestinationOrient);
+    GridStreamer* streamer = streamer_NewGridStreamer(g, DestinationOrient, 8);
 
     volatile int activity = g->Vertices;
     int iteration = 0;
@@ -67,7 +70,7 @@ int main() {
 
     while (activity > 0) {
         iteration++;
-        printf("%7d: %d\n", iteration, activity);
+        // printf("%7d: %d\n", iteration, activity);
         activity = 0;
         streamer_ForEachGrid(streamer, scheduler, fg, &channel);
 
@@ -85,11 +88,22 @@ int main() {
         bitmap_Set(counter, j);
     }
     vector_Close(label);
+    free(label);
 
     streamer_FreeGridStreamer(streamer);
+    free(streamer);
     // graph_PostProcessForEachGrid(g);
 
-    // LiveJournal  397380
-    // Twitter2010 6271207
+    // LiveJournal  397380 (388749)
+    // Twitter2010 6271207 (6030533)
     printf("bitmap counter wcc: %d took: %fs\n", bitmap_GetSetBits(counter), took);
+
+    bitmap_Free(channel.activitiesReader);
+    free(channel.activitiesReader);
+    bitmap_Free(channel.activitiesWriter);
+    free(channel.activitiesWriter);
+    bitmap_Free(counter);
+    free(counter);
+    graph_Free(g);
+    free(g);
 }

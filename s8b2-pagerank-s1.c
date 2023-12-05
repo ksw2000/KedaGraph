@@ -46,30 +46,40 @@ extern inline void fg(const Offset* off, const void* rawEdgeList, int rawEdgeLis
 int main() {
     // config
     const int iterations = 10;
-    const char* input = Twitter2010CGraphP64;
+    const int threads = 8;
+    const char* input = LiveJournalCGraphP4;
     printf("input = %s\n", input);
 
     // declare graph and vectors
-    Graph* g = NewGraph(input, Compress_Simple8b2, 8);
+    Graph* g = NewGraph(input, Compress_Simple8b2);
     int vertices = g->Vertices;
 
-    Vector* degree = NewVector(util_JoinPath(input, "degree.cgraph"), true, vertices, sizeof(int32_t));
-    Vector* pagerank = NewVector(util_JoinPath(input, "pagerank.cgraph"), true, vertices, sizeof(float));
-    Vector* sum = NewVector(util_JoinPath(input, "sum.cgraph"), true, vertices, sizeof(float));
+    char* degreeVectorFn = util_JoinPath(input, "degree.cgraph");
+    Vector* degree = NewVector(degreeVectorFn, true, vertices, sizeof(int32_t));
+    free(degreeVectorFn);
+
+    char* pagerankVectorFn = util_JoinPath(input, "pagerank.cgraph");
+    Vector* pagerank = NewVector(pagerankVectorFn, true, vertices, sizeof(float));
+    free(pagerankVectorFn);
+
+    char* sumVectorFn = util_JoinPath(input, "sum.cgraph");
+    Vector* sum = NewVector(sumVectorFn, true, vertices, sizeof(float));
+    free(sumVectorFn);
 
     // initialize
     double start = time_Now();
 
     // counting degree
-    GridStreamer* streamer = streamer_NewGridStreamer(g, SourceOrient);
+    GridStreamer* streamer = streamer_NewGridStreamer(g, SourceOrient, threads);
     streamer_ForEachGrid(streamer, NULL, fgCountDegree, degree);
     streamer_FreeGridStreamer(streamer);
+    free(streamer);
 
     // initialize pagerank
     for (int i = 0; i < vertices; i++) {
         vector_SetFloat32(pagerank, i, 1.f / (float)vector_GetUint32(degree, i));
     }
-    
+
     printf("degree calculation used %.2f seconds\n", time_Since(start));
 
     start = time_Now();
@@ -79,7 +89,7 @@ int main() {
         .sum = sum,
     };
 
-    streamer = streamer_NewGridStreamer(g, DestinationOrient);
+    streamer = streamer_NewGridStreamer(g, DestinationOrient, threads);
     for (int i = 0; i < iterations; i++) {
         double eachIteration = time_Now();
         streamer_ForEachGrid(streamer, NULL, fg, &channel);
@@ -96,14 +106,21 @@ int main() {
         printf("iteration %d cost %.2lfs\n", i, time_Since(eachIteration));
     }
     streamer_FreeGridStreamer(streamer);
+    free(streamer);
 
     vector_Close(sum);
+    free(sum);
     vector_Close(degree);
+    free(degree);
 
     printf("%d iterations of pagerank took %.2f seconds\n", iterations, time_Since(start));
 
     // vector_InMemoryToMMapFile(pagerank);
     vector_Close(pagerank);
+    free(pagerank);
+
+    graph_Free(g);
+    free(g);
 
     return 0;
 }

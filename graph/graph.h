@@ -215,7 +215,7 @@ static inline OffsetQueue* getOffsetByGivenFilename(const Graph* restrict g, con
         previousOff = off;
         k++;
     }
-    offsetQueue_Dequeue(queue);
+    offsetQueue_Dequeue(queue, NULL);
 
     fclose(f);
     return queue;
@@ -261,25 +261,6 @@ static inline OffsetQueue* getOffsetSimple8b2(const Graph* restrict g, Orient or
     }
     free(input);
     return q;
-}
-
-static inline OffsetQueue* graph_loadOffset(const Graph* restrict g, Orient orientation) {
-    OffsetQueue* offsetQueue = NULL;
-    switch (g->compressScheme) {
-        case Compress_None:
-            offsetQueue = getOffset(g, orientation);
-            break;
-        case Compress_VarLen3:
-            offsetQueue = getOffsetVarLenIntVer3(g, orientation);
-            break;
-        case Compress_Simple8b2:
-            offsetQueue = getOffsetSimple8b2(g, orientation);
-            break;
-        default:
-            assert(false);
-    }
-
-    return offsetQueue;
 }
 
 static inline int graph_openEdgesFile(const Graph* restrict g, Orient orientation) {
@@ -355,7 +336,21 @@ typedef struct {
 extern inline PrimaryGridStreamer* graph_NewPrimaryGridStreamer(Graph* restrict g, Orient orientation, int threads) {
     PrimaryGridStreamer* streamer = calloc(1, sizeof(PrimaryGridStreamer));
     streamer->g = g;
-    streamer->offsets = graph_loadOffset(g, orientation);
+
+    switch (g->compressScheme) {
+        case Compress_None:
+            streamer->offsets = getOffset(g, orientation);
+            break;
+        case Compress_VarLen3:
+            streamer->offsets = getOffsetVarLenIntVer3(g, orientation);
+            break;
+        case Compress_Simple8b2:
+            streamer->offsets = getOffsetSimple8b2(g, orientation);
+            break;
+        default:
+            assert(false);
+    }
+
     streamer->fd = graph_openEdgesFile(g, orientation);  // open fd in this function
     pthread_mutex_init(&streamer->lock, NULL);
     streamer->offsetStates = calloc(offsetQueue_Len(streamer->offsets), sizeof(offsetStateFlag));
@@ -370,6 +365,7 @@ extern inline PrimaryGridStreamer* graph_NewPrimaryGridStreamer(Graph* restrict 
 extern inline void streamer_FreePrimaryGridStreamer(PrimaryGridStreamer* streamer) {
     pthread_mutex_destroy(&streamer->lock);
     offsetQueue_Free(streamer->offsets);
+    free(streamer->offsets);
     close(streamer->fd);
     free(streamer->offsetStates);
     free(streamer->offsetShardLevelUnDoneNumber);
@@ -526,6 +522,7 @@ void* forEachPrimaryGrid(void* receiver) {
             if (args->afterProcessingAShard) {
                 uint32_t vertexIDBegin, vertexIDEnd;
                 util_GetPartitionRange(g->Vertices, g->Partitions, doAfterProcessingAShardFunction, &vertexIDBegin, &vertexIDEnd);
+                // [vertexIDBegin, vertexIDEnd)
                 args->afterProcessingAShard(vertexIDBegin, vertexIDEnd, args->channel);
             }
 
@@ -602,7 +599,21 @@ typedef struct {
 extern inline GridStreamer* streamer_NewGridStreamer(const Graph* g, Orient orientation, int threads) {
     GridStreamer* streamer = calloc(1, sizeof(GridStreamer));
     streamer->g = g;
-    streamer->offsets = graph_loadOffset(g, orientation);
+    
+    switch (g->compressScheme) {
+        case Compress_None:
+            streamer->offsets = getOffset(g, orientation);
+            break;
+        case Compress_VarLen3:
+            streamer->offsets = getOffsetVarLenIntVer3(g, orientation);
+            break;
+        case Compress_Simple8b2:
+            streamer->offsets = getOffsetSimple8b2(g, orientation);
+            break;
+        default:
+            assert(false);
+    }
+    
     streamer->fd = graph_openEdgesFile(g, orientation);  // open fd in this function
     pthread_mutex_init(&streamer->lock, NULL);
     streamer->threads = threads;
@@ -615,8 +626,10 @@ extern inline GridStreamer* streamer_NewGridStreamer(const Graph* g, Orient orie
 extern inline void streamer_FreeGridStreamer(GridStreamer* streamer) {
     pthread_mutex_destroy(&streamer->lock);
     offsetQueue_Free(streamer->offsets);
+    free(streamer->offsets);
     close(streamer->fd);
     free(streamer->threadList);
+    free(streamer->bufferInHeap);
 }
 
 typedef struct {
@@ -762,6 +775,7 @@ extern inline void streamer_FreeVertexStreamer(VertexStreamer* streamer) {
     free(streamer->threadList);
     pthread_mutex_destroy(&streamer->lock);
     offsetVQueue_Free(streamer->offsets);
+    free(streamer->offsets);
     close(streamer->fd);
     free(streamer->bufferInHeap);
 }

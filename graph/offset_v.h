@@ -31,7 +31,6 @@ extern inline void offsetVQueue_Free(OffsetVQueue* q) {
         free(q->list[i]);
     }
     free(q->list);
-    free(q);
 }
 
 extern inline void offsetVQueue_Enqueue(OffsetVQueue* restrict q, OffsetV* off) {
@@ -43,12 +42,16 @@ extern inline void offsetVQueue_Enqueue(OffsetVQueue* restrict q, OffsetV* off) 
     q->list[q->top++] = off;
 }
 
-extern inline OffsetV* offsetVQueue_Dequeue(OffsetVQueue* restrict q) {
-    if (q->top == 0) return NULL;
-    OffsetV* off = q->list[q->top - 1];
-    q->top--;
-    return off;
-}
+// if get is non-null, copy the last element of q to the get
+// extern inline void offsetVQueue_Dequeue(OffsetVQueue* restrict q, OffsetV* get) {
+//     if (q->top == 0) return;
+//     OffsetV* off = q->list[q->top - 1];
+//     q->top--;
+//     if (get) {
+//         memcpy(get, off, sizeof(Offset));
+//     }
+//     free(off);
+// }
 
 extern inline void offsetVQueue_StartRead(OffsetVQueue* restrict q) {
     q->bottom = 0;
@@ -66,9 +69,9 @@ extern inline int offsetVQueue_Len(const OffsetVQueue* restrict q) {
     return q->top;
 }
 
-extern inline int offsetVQueue_GetVertexIDInWhichOffsetID(const OffsetVQueue* restrict q, uint32_t v){
-    for(int i = 1; i < q->top; i++){
-        if(q->list[i]->startVertexID > v){
+extern inline int offsetVQueue_GetVertexIDInWhichOffsetID(const OffsetVQueue* restrict q, uint32_t v) {
+    for (int i = 1; i < q->top; i++) {
+        if (q->list[i]->startVertexID > v) {
             return i - 1;
         }
     }
