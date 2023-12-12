@@ -8,6 +8,7 @@ typedef struct offset {
     int crossAxis;
     int mainAxis;
     int offsetID;
+    void* cached;
 } Offset;
 
 typedef struct {
@@ -17,13 +18,11 @@ typedef struct {
     int bottom;
 } OffsetQueue;
 
-OffsetQueue* NewOffsetQueue() {
-    OffsetQueue* q = calloc(1, sizeof(OffsetQueue));
+void offsetQueue_Init(OffsetQueue* restrict q){
     q->list = calloc(1024, sizeof(Offset*));
     q->cap = 1024;
     q->top = 0;
     q->bottom = 0;
-    return q;
 }
 
 extern inline void offsetQueue_Free(OffsetQueue* q) {
@@ -61,8 +60,7 @@ extern inline Offset* offsetQueue_Read(OffsetQueue* restrict q) {
     if (q->bottom >= q->top) {
         return NULL;
     }
-    Offset* ret = q->list[q->bottom++];
-    return ret;
+    return q->list[q->bottom++];
 }
 
 extern inline int offsetQueue_Len(const OffsetQueue* restrict q) {
