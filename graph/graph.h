@@ -7,10 +7,12 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include <unistd.h>  // read() write() pread()
+#include <sys/mman.h>  // mmap()
+#include <unistd.h>    // read() write() pread()
 
 #include "../config/config.h"
 #include "../simple8b/decoding32.h"
+#include "../time/time.h"
 #include "../util/circularQueue.h"
 #include "../util/util.h"
 #include "../vector/vector.h"
@@ -22,6 +24,12 @@ typedef struct {
     uint32_t V;
 } Edge;
 
+typedef struct {
+    uint32_t U;
+    uint32_t V;
+    const void* W;
+} WeightedEdge;
+
 typedef enum {
     Compress_None,
     Compress_VarLen3,
@@ -32,6 +40,7 @@ typedef struct {
     uint32_t Vertices;
     uint32_t Partitions;
     uint64_t Edges;
+    size_t SizeOfEdgeWeight;
     char* dataDirectory;
     CompressScheme compressScheme;
 } Graph;
@@ -41,42 +50,23 @@ typedef enum orientation {
     DestinationOrient,
 } Orient;
 
+// data structure
+
+// vertexID: 4 byte
+
 // └── dir
-//     ├── block-0-0
-//     ├── block-0-1
-//     ├── block-1-1
-//     ├── block-1-0
-//     | ...
-//     ├── column
-//     ├── column_offset
-//     ├── row
-//     ├── row_offset
+//     ├── col-simple8b
+//     ├── col-offset-simple8b
+//     ├── row-simple8b
+//     ├── row-offset-simple8b
+//     ├── nto.vector4              // new vertexID to old VertexID
+//     ├── otn.vector4              // old vertexID to new VertexID
+//     ├── in-degree.vector4        // corresponding to new vertexID
+//     ├── out-degree.vector4       // corresponding to new vertexID
 //     └── meta
 
-// grid_i_j
-// 4-byte source_vertex + 4-byte destination_vertex + ...
-
-// → → → → → → row
-// [0-0] [0-1] ...   ↓
-// [1-0] [1-1] ...   ↓
-// [2-0] [2-1] ...   ↓
-// [3-0] [3-1] ...   ↓
-//                 column
-
-// column
-// grid_0_0 + grid_1_0 + grid_2_0 + ... +
-
-// row
-// grid_0_0 + grid_0_1 + grid_0_2 + ... +
-
-// row_offset
-// 0 8-byte fileSize(grid_0_0) + 8-byte [fileSize(grid_0_0)+fileSize(grid_0_1)] + ...
-
-// column_offset
-// 0 8-byte fileSize(grid_0_0) + 8-byte [fileSize(grid_0_0)+fileSize(grid_1_0)] + ...
-
 Graph* NewGraph(const char* restrict dir, CompressScheme compressScheme) {
-    int edgeType;
+    size_t sizeOfEdgeWeight;
     uint32_t vertices, partitions;
     uint64_t edges;
 
@@ -91,7 +81,7 @@ Graph* NewGraph(const char* restrict dir, CompressScheme compressScheme) {
     free(metaFn);
 
     // read meta file
-    int n = fscanf(f, "%d %u %lu %u", &edgeType, &vertices, &edges, &partitions);
+    int n = fscanf(f, "%lu %u %lu %u", &sizeOfEdgeWeight, &vertices, &edges, &partitions);
     assert(n == 4);
     fclose(f);
 
@@ -101,6 +91,7 @@ Graph* NewGraph(const char* restrict dir, CompressScheme compressScheme) {
     strcpy(g->dataDirectory, dir);
     g->Vertices = vertices;
     g->Edges = edges;
+    g->SizeOfEdgeWeight = sizeOfEdgeWeight;
     g->Partitions = partitions;
     g->compressScheme = compressScheme;
     return g;
@@ -112,6 +103,24 @@ extern inline void graph_Free(Graph* restrict g) {
 
 extern inline uint32_t graph_GetPartitionID(const Graph* restrict g, uint32_t vertexID) {
     return util_GetPartitionID(g->Vertices, g->Partitions, vertexID);
+}
+
+// please call vector_Close() after using
+extern inline Vector* graph_GetInDegree(const Graph* restrict g) {
+    Vector* degree = NewVector("", true, g->Vertices, sizeof(uint32_t));
+    char* degreeFn = util_JoinPath(g->dataDirectory, "in-degree.vector4");
+    vector_MMapFileToMemory(degree, degreeFn);
+    free(degreeFn);
+    return degree;
+}
+
+// please call vector_Close() after using
+extern inline Vector* graph_GetOutDegree(const Graph* restrict g) {
+    Vector* degree = NewVector("", true, g->Vertices, sizeof(uint32_t));
+    char* degreeFn = util_JoinPath(g->dataDirectory, "out-degree.vector4");
+    vector_MMapFileToMemory(degree, degreeFn);
+    free(degreeFn);
+    return degree;
 }
 
 static inline OffsetQueue* getOffset(OffsetQueue* queue, const Graph* restrict g, Orient orientation) {
@@ -183,9 +192,22 @@ static inline OffsetQueue* getOffset(OffsetQueue* queue, const Graph* restrict g
     }
 }
 
-static inline void getOffsetByGivenFilename(OffsetQueue* queue, const Graph* restrict g, const char* restrict offsetFilename) {
-    // read offset file
-    FILE* f = fopen(offsetFilename, "rb");
+static inline void getOffsetVarLenIntVer3(OffsetQueue* queue, const Graph* restrict g, Orient orientation) {
+    char* input = calloc(strlen(g->dataDirectory) + 32, sizeof(char));
+    strcpy(input, g->dataDirectory);
+    switch (orientation) {
+        case DestinationOrient:
+            strcat(input, "col-offset-varlen3");
+            break;
+        case SourceOrient:
+            strcat(input, "row-offset-varlen3");
+            break;
+        default:
+            fprintf(stderr, "orientation error");
+            exit(EXIT_FAILURE);
+    }
+
+    FILE* f = fopen(input, "rb");
     assert(f);
 
     // [4-byte row] [4-byte column] [8-byte offset]
@@ -218,44 +240,45 @@ static inline void getOffsetByGivenFilename(OffsetQueue* queue, const Graph* res
     offsetQueue_Dequeue(queue, NULL);
 
     fclose(f);
-}
-
-static inline void getOffsetVarLenIntVer3(OffsetQueue* q, const Graph* restrict g, Orient orientation) {
-    char* input = calloc(strlen(g->dataDirectory) + 32, sizeof(char));
-    strcpy(input, g->dataDirectory);
-    switch (orientation) {
-        case DestinationOrient:
-            strcat(input, "col-offset-varlen3");
-            getOffsetByGivenFilename(q, g, input);
-            break;
-        case SourceOrient:
-            strcat(input, "row-offset-varlen3");
-            getOffsetByGivenFilename(q, g, input);
-            break;
-        default:
-            fprintf(stderr, "orientation error");
-            exit(EXIT_FAILURE);
-    }
     free(input);
 }
 
-static inline void getOffsetSimple8b2(OffsetQueue* q, const Graph* restrict g, Orient orientation) {
-    char* input = calloc(strlen(g->dataDirectory) + 32, sizeof(char));
-    strcpy(input, g->dataDirectory);
-    switch (orientation) {
-        case DestinationOrient:
-            strcat(input, "col-offset-simple8b2");
-            getOffsetByGivenFilename(q, g, input);
-            break;
-        case SourceOrient:
-            strcat(input, "row-offset-simple8b2");
-            getOffsetByGivenFilename(q, g, input);
-            break;
-        default:
-            fprintf(stderr, "orientation error");
-            exit(EXIT_FAILURE);
-    }
+static inline void getOffsetSimple8b2(OffsetQueue* queue, const Graph* restrict g, Orient orientation) {
+    char* input = util_JoinPath(g->dataDirectory, orientation == DestinationOrient ? "col-offset-simple8b" : "row-offset-simple8b");
+    FILE* f = fopen(input, "rb");
+    assert(f);
     free(input);
+
+    struct __attribute__((__packed__)) {
+        uint32_t mainAxis;
+        uint32_t crossAxis;
+        uint64_t length;
+        uint64_t edges;
+    } buffer;
+
+    // initialize queue
+    offsetQueue_Init(queue);
+
+    int k = 0;
+    uint64_t offsetAccumulator = 0;
+    uint64_t edgesAccumulator = 0;
+
+    for (int n = fread(&buffer, sizeof(buffer), 1, f); n; n = fread(&buffer, sizeof(buffer), 1, f)) {
+        Offset* off = calloc(1, sizeof(Offset));
+        off->offset = offsetAccumulator;
+        off->length = buffer.length;
+        off->edgeWeightOffset = edgesAccumulator;
+        off->mainAxis = buffer.mainAxis;
+        off->crossAxis = buffer.crossAxis;
+        off->offsetID = k;
+        offsetQueue_Enqueue(queue, off);
+
+        offsetAccumulator += buffer.length;
+        edgesAccumulator += buffer.edges * g->SizeOfEdgeWeight;
+        k++;
+    }
+
+    fclose(f);
 }
 
 static inline int graph_openEdgesFile(const Graph* restrict g, Orient orientation) {
@@ -285,10 +308,10 @@ static inline int graph_openEdgesFile(const Graph* restrict g, Orient orientatio
     } else if (g->compressScheme == Compress_Simple8b2) {
         switch (orientation) {
             case DestinationOrient:
-                input = util_JoinPath(g->dataDirectory, "col-compressed-simple8b2");
+                input = util_JoinPath(g->dataDirectory, "col-simple8b");
                 break;
             case SourceOrient:
-                input = util_JoinPath(g->dataDirectory, "row-compressed-simple8b2");
+                input = util_JoinPath(g->dataDirectory, "row-simple8b");
                 break;
             default:
                 assert(false);
@@ -364,67 +387,79 @@ extern inline PrimaryGridStreamer* graph_NewPrimaryGridStreamer(Graph* restrict 
     streamer->bufferInHeap = memalign(config.PAGESIZE, config.IOSIZE * threads);
     assert(streamer->bufferInHeap);
 
-    // process cache memory
-    uint64_t cachedBlock = cacheMemory / config.IOSIZE;
-
-    uint64_t atMostCachedBlock = 0;
-    uint64_t theNumberOfBlockWhoseMainAxisEqualToCrossAxis = 0;
+    uint64_t atMostCachedBytes = 0;
+    uint64_t theSpaceForUsingIntraPartition = 0;
     // compute the storage of secondary edges we real need
     offsetQueue_StartRead(&streamer->offsets);
     Offset* off = offsetQueue_Read(&streamer->offsets);
     while (off) {
         if (off->mainAxis <= off->crossAxis) {
-            atMostCachedBlock++;
+            atMostCachedBytes += off->length;
         }
         if (off->mainAxis <= off->crossAxis) {
-            theNumberOfBlockWhoseMainAxisEqualToCrossAxis++;
+            theSpaceForUsingIntraPartition += off->length;
         }
         off = offsetQueue_Read(&streamer->offsets);
     }
 
-    printf("atMostCachedBlock: %ld cachedBlock: %ld\n", atMostCachedBlock, cachedBlock);
-    printf("theNumberOfBlockWhoseMainAxisEqualToCrossAxis: %ld\n", theNumberOfBlockWhoseMainAxisEqualToCrossAxis);
-    if (cachedBlock > atMostCachedBlock) {
-        cachedBlock = atMostCachedBlock;
+    printf("atMostCachedBytes: %ld\n", atMostCachedBytes);
+    printf("theSpaceForUsingIntraPartition: %ld\n", theSpaceForUsingIntraPartition);
+
+    // align cache memory
+    cacheMemory = cacheMemory / (uint64_t)config.IOSIZE * (uint64_t)config.IOSIZE;
+
+    // align atMostCachedBytes
+    if (atMostCachedBytes % (uint64_t)config.IOSIZE) {
+        atMostCachedBytes += (uint64_t)config.IOSIZE;
     }
-    if (cachedBlock >= theNumberOfBlockWhoseMainAxisEqualToCrossAxis) {
+    atMostCachedBytes = atMostCachedBytes / (uint64_t)config.IOSIZE * (uint64_t)config.IOSIZE;
+
+    if (cacheMemory > atMostCachedBytes) {
+        cacheMemory = atMostCachedBytes;
+    }
+
+    if (cacheMemory >= theSpaceForUsingIntraPartition) {
         streamer->intraPropagation = true;
     }
-    streamer->cachedBlock = memalign(config.PAGESIZE, cachedBlock * (uint64_t)(config.IOSIZE));
+
+    printf("atMostCachedBytes (Align): %ld\n", atMostCachedBytes);
+    printf("cacheMemory (Align): %ld\n", cacheMemory);
+
+    streamer->cachedBlock = memalign(config.PAGESIZE, cacheMemory);
     assert(streamer->cachedBlock);
 
     uint64_t i = 0;
     if (streamer->intraPropagation) {
         // load mainAxis == crossAxis edges to cachedBlock
         offsetQueue_StartRead(&streamer->offsets);
-        for (off = offsetQueue_Read(&streamer->offsets); off && i < cachedBlock; off = offsetQueue_Read(&streamer->offsets)) {
+        for (off = offsetQueue_Read(&streamer->offsets); off && i < cacheMemory; off = offsetQueue_Read(&streamer->offsets)) {
             if (off->mainAxis == off->crossAxis) {
-                int n = pread(streamer->fd, streamer->cachedBlock + (uint64_t)(config.IOSIZE) * i, off->length, off->offset);
+                int n = pread(streamer->fd, streamer->cachedBlock + i, off->length, off->offset);
                 assert(n == off->length);
-                off->cached = streamer->cachedBlock + (uint64_t)(config.IOSIZE) * i;
-                i++;
+                off->cached = streamer->cachedBlock + i;
+                i += off->length;
             }
         }
 
         // load secondary edges to cachedBlock
         offsetQueue_StartRead(&streamer->offsets);
-        for (off = offsetQueue_Read(&streamer->offsets); off && i < cachedBlock; off = offsetQueue_Read(&streamer->offsets)) {
+        for (off = offsetQueue_Read(&streamer->offsets); off && i < cacheMemory; off = offsetQueue_Read(&streamer->offsets)) {
             if (off->mainAxis < off->crossAxis) {
-                int n = pread(streamer->fd, streamer->cachedBlock + (uint64_t)(config.IOSIZE) * i, off->length, off->offset);
+                int n = pread(streamer->fd, streamer->cachedBlock + i, off->length, off->offset);
                 assert(n == off->length);
-                off->cached = streamer->cachedBlock + (uint64_t)(config.IOSIZE) * i;
-                i++;
+                off->cached = streamer->cachedBlock + i;
+                i += off->length;
             }
         }
     } else {
         // load secondary edges to cachedBlock
         off = offsetQueue_Read(&streamer->offsets);
-        for (offsetQueue_StartRead(&streamer->offsets); off && i < cachedBlock; offsetQueue_StartRead(&streamer->offsets)) {
+        for (offsetQueue_StartRead(&streamer->offsets); off && i < cacheMemory; offsetQueue_StartRead(&streamer->offsets)) {
             if (off->mainAxis <= off->crossAxis) {
-                int n = pread(streamer->fd, streamer->cachedBlock + (uint64_t)(config.IOSIZE) * i, off->length, off->offset);
+                int n = pread(streamer->fd, streamer->cachedBlock + i, off->length, off->offset);
                 assert(n == off->length);
-                off->cached = streamer->cachedBlock + (uint64_t)(config.IOSIZE) * i;
-                i++;
+                off->cached = streamer->cachedBlock + i;
+                i += off->length;
             }
         }
     }
@@ -706,6 +741,9 @@ typedef struct {
     int threads;
     pthread_t* threadList;
     void* bufferInHeap;
+    // mmap edge weight file
+    int edgeWeightFd;
+    void* edgeWeight;
 } GridStreamer;
 
 extern inline GridStreamer* streamer_NewGridStreamer(const Graph* g, Orient orientation, int threads) {
@@ -727,6 +765,17 @@ extern inline GridStreamer* streamer_NewGridStreamer(const Graph* g, Orient orie
     }
 
     streamer->fd = graph_openEdgesFile(g, orientation);  // open fd in this function
+    if (g->SizeOfEdgeWeight) {
+        char* weightFileFn = util_JoinPath(g->dataDirectory, orientation == DestinationOrient ? "col-weight" : "row-weight");
+        streamer->edgeWeightFd = open(weightFileFn, O_RDONLY, 0);
+        assert(streamer->edgeWeightFd != -1);
+        streamer->edgeWeight = mmap(NULL, g->Edges * g->SizeOfEdgeWeight, PROT_READ,  MAP_PRIVATE, streamer->edgeWeightFd, 0);
+        assert(streamer->edgeWeight != MAP_FAILED);
+        free(weightFileFn);
+    } else {
+        streamer->edgeWeight = NULL;
+    }
+
     pthread_mutex_init(&streamer->lock, NULL);
     streamer->threads = threads;
     streamer->threadList = calloc(threads, sizeof(pthread_t));
@@ -739,22 +788,26 @@ extern inline void streamer_FreeGridStreamer(GridStreamer* streamer) {
     pthread_mutex_destroy(&streamer->lock);
     offsetQueue_Free(&streamer->offsets);
     close(streamer->fd);
+    if (streamer->edgeWeight) {
+        munmap(streamer->edgeWeight, streamer->g->Edges * streamer->g->SizeOfEdgeWeight);
+        close(streamer->edgeWeightFd);
+    }
     free(streamer->threadList);
     free(streamer->bufferInHeap);
 }
 
 typedef struct {
     int tid;
-    const void* channel;
+    void* channel;
     GridStreamer* streamer;
-    bool (*scheduler)(const Offset* off, const void* channel);
-    void (*fg)(const Offset* off, const void* edgeList, int edgeListLen, const void* channel);
+    bool (*scheduler)(const Offset* off, void* channel);
+    void (*fg)(const Offset* off, const void* compressedEdgeList, int compressedEdgeLen, const void* edgeWeightList, void* channel);
 } GridArgs;
 
 extern inline void streamer_ForEachGrid(GridStreamer* streamer,
-                                        bool scheduler(const Offset* off, const void* channel),
-                                        void fg(const Offset* off, const void* edgeList, int edgeListLen, const void* channel),
-                                        const void* channel) {
+                                        bool scheduler(const Offset* off, void* channel),
+                                        void fg(const Offset* off, const void* compressedEdgeList, int compressedEdgeLen, const void* edgeWeightList, void* channel),
+                                        void* channel) {
     offsetQueue_StartRead(&streamer->offsets);
     GridArgs* channelSenderList = calloc(streamer->threads, sizeof(GridArgs));
     for (int i = 0; i < streamer->threads; i++) {
@@ -801,7 +854,11 @@ void* forEachGrid(void* receiver) {
             int n = pread(streamer->fd, buffer, off->length, off->offset);
             assert(n >= 0);
             if (n > 0) {
-                args->fg(off, buffer, n, args->channel);
+                if (streamer->edgeWeight) {
+                    args->fg(off, buffer, n, streamer->edgeWeight + off->edgeWeightOffset, args->channel);
+                } else {
+                    args->fg(off, buffer, n, NULL, args->channel);
+                }
             }
         }
 
@@ -984,7 +1041,7 @@ void* forEachVertexShard(void* receiver) {
 
 //  ------------------------------ USED FOR DECODING COMPRESSED STREAM ------------------------------
 void simple8bDecodeEdgeStream(const uint64_t* compressedEdgeList, int compressedEdgeListLen,
-                              void (*fe)(const Edge* eList, int eLen, const void* channel), const void* channel) {
+                              void (*fe)(const Edge* eList, int eLen, void* channel), void* channel) {
     uint32_t u = 0;
     uint32_t v = 0;
     int unpackedU = 0;
@@ -1002,7 +1059,84 @@ void simple8bDecodeEdgeStream(const uint64_t* compressedEdgeList, int compressed
     const int eCap = 2048;
     Edge eList[eCap];
     int eLen = 0;
+    double cost = .0;
+    for (int i = 0; i < compressedEdgeListLen; i++) {
+        double start = time_Now();
+        int unpacked = Simple8bDecode(decodedReceiver, compressedEdgeList[i]);
+        cost += time_Since(start);
 
+        if (unpackedU == 0) {
+            unpackedU = unpacked;
+            uList = decodedReceiver;
+            vList = wq + wqLeft;
+        } else {
+            unpackedV = unpacked;
+            uList = wq + wqLeft;
+            vList = decodedReceiver;
+        }
+        int minOfUnpackedUAndV = unpackedU < unpackedV ? unpackedU : unpackedV;
+
+        for (int j = 0; j < minOfUnpackedUAndV; j++) {
+            u = uList[j] ^ u;
+            v = vList[j] ^ v;
+
+            eList[eLen].U = u;
+            eList[eLen].V = v;
+            eLen++;
+
+            if (eLen == eCap) {
+                fe(eList, eLen, channel);
+                eLen = 0;
+            }
+        }
+        unpackedU -= minOfUnpackedUAndV;
+        unpackedV -= minOfUnpackedUAndV;
+        wqLen -= minOfUnpackedUAndV;
+        wqLeft += minOfUnpackedUAndV;
+        unpacked -= minOfUnpackedUAndV;
+
+        // 如同前面所述
+        // enqueue 後一定是發生在 dequeue 到 empty 才會觸發下一次 enqueue
+        if (wqLen == 0) {
+            for (int j = 0; j < unpacked; j++) {
+                // wq[wqLeft + wqLen] = decodedReceiver[minOfUnpackedUAndV + j];
+                // 當能觸發該 for 迴圈時 wqLeft 必定為 0
+                wq[j] = decodedReceiver[minOfUnpackedUAndV + j];
+            }
+            wqLeft = 0;
+            wqLen += unpacked;
+        }
+    }
+
+    // show the uncompressed time
+    // printf("cost: %lf\n", cost);
+
+    if (eLen) {
+        fe(eList, eLen, channel);
+        eLen = 0;
+    }
+}
+
+void simple8bDecodeWeightedEdgeStream(const uint64_t* compressedEdgeList, int compressedEdgeListLen, const void* edgeWeightList, size_t sizeOfEdgeWeight,
+                                      void (*fe)(const WeightedEdge* eList, int eLen, void* channel), void* channel) {
+    uint32_t u = 0;
+    uint32_t v = 0;
+    int unpackedU = 0;
+    int unpackedV = 0;
+    uint64_t weightedEdgeOffset = 0;
+
+    // 這裡的 queue 不會可能會超過 240
+    // 且 enqueue 後一定會 dequeue 到 empty 才會觸發下一次 enqueue
+    uint32_t decodedReceiver[256];
+    uint32_t wq[256];
+    int wqLeft = 0;
+    int wqLen = 0;
+    uint32_t* uList;
+    uint32_t* vList;
+
+    const int eCap = 2048;
+    WeightedEdge eList[eCap];
+    int eLen = 0;
     for (int i = 0; i < compressedEdgeListLen; i++) {
         int unpacked = Simple8bDecode(decodedReceiver, compressedEdgeList[i]);
         if (unpackedU == 0) {
@@ -1022,7 +1156,9 @@ void simple8bDecodeEdgeStream(const uint64_t* compressedEdgeList, int compressed
 
             eList[eLen].U = u;
             eList[eLen].V = v;
+            eList[eLen].W = edgeWeightList + weightedEdgeOffset;
             eLen++;
+            weightedEdgeOffset += sizeOfEdgeWeight;
 
             if (eLen == eCap) {
                 fe(eList, eLen, channel);

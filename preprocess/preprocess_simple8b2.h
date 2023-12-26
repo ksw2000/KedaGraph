@@ -17,8 +17,14 @@
 struct offsetRecorder {
     uint32_t mainAxis;
     uint32_t crossAxis;
-    uint64_t startOffset;
-    uint64_t endOffset;
+    uint64_t length;  // the length of sub-grid
+    uint64_t edges;   // the edges that the sub-grid contains
+};
+
+struct uint64buffer {
+    int cap;
+    int len;
+    uint64_t* buffer;
 };
 
 static inline int min(int a, int b) {
@@ -31,27 +37,36 @@ int sortingEdgeU(const void* a, const void* b) {
     return s[0] - t[0] != 0 ? s[0] - t[0] : s[1] - t[1];
 }
 
-extern inline void mergeBySimple8bV2(const char* folder /*end with slash*/, uint32_t partitions, const char* mode) {
-    const int writeBufferCap = config.IOSIZE / 8;
-    uint64_t* writeBuffer = calloc(writeBufferCap, sizeof(uint64_t));
-    assert(writeBuffer);
-    int writeBufferLen = 0;
+extern inline void mergeBySimple8b(const char* folder /*end with slash*/, uint32_t partitions, size_t sizeOfEdgeWeight, const char* mode) {
+    struct uint64buffer writeBuffer = {
+        .cap = config.IOSIZE / sizeof(uint64_t),
+        .len = 0,
+        .buffer = calloc(config.IOSIZE / sizeof(uint64_t), sizeof(uint64_t)),
+    };
 
-    char* fn = !strcmp(mode, "row") ? util_JoinPath(folder, "row-compressed-simple8b2") : util_JoinPath(folder, "col-compressed-simple8b2");
-    int f = open(fn, O_RDWR | O_CREAT, 0666);
-    assert(f != -1);
-    free(fn);
+    char* outputFn = util_JoinPath(folder, !strcmp(mode, "row") ? "row-simple8b" : "col-simple8b");
+    int output = open(outputFn, O_RDWR | O_CREAT, 0666);
+    assert(output != -1);
+    free(outputFn);
 
-    char* offsetFilename = !strcmp(mode, "row") ? util_JoinPath(folder, "row-offset-simple8b2") : util_JoinPath(folder, "col-offset-simple8b2");
+    FILE* outputWeight = NULL;
+    if (sizeOfEdgeWeight > 0) {
+        char* outputWeightFn = util_JoinPath(folder, !strcmp(mode, "row") ? "row-weight" : "col-weight");
+        outputWeight = fopen(outputWeightFn, "wb");
+        assert(outputWeight);
+        free(outputWeightFn);
+    }
+
+    char* offsetFilename = util_JoinPath(folder, !strcmp(mode, "row") ? "row-offset-simple8b" : "col-offset-simple8b");
     FILE* offsetFile = fopen(offsetFilename, "wb");
     assert(offsetFile);
     free(offsetFilename);
 
     struct offsetRecorder recorder;
-    recorder.startOffset = 0;
-    recorder.endOffset = 0;
+    recorder.length = 0;
+    recorder.edges = 0;
 
-    // 每個 offset 開頭第一個edge(前2個vertices)都是原始值
+    // 每個 offset 開頭第一個 edge (前2個vertices)都是原始值
     // 後面的都是與前一個 edge 的 xor 差值
     int packedU = 0;
     int packedV = 0;
@@ -60,7 +75,7 @@ extern inline void mergeBySimple8bV2(const char* folder /*end with slash*/, uint
             // write offsetFile
             recorder.mainAxis = i;
             recorder.crossAxis = j;
-            recorder.startOffset = recorder.endOffset;
+            recorder.length = 0;
 
             // load the block
             char readBlock[64];
@@ -76,11 +91,11 @@ extern inline void mergeBySimple8bV2(const char* folder /*end with slash*/, uint
             free(blockReaderFn);
 
             uint64_t size = lseek(blockReader, 0, SEEK_END);
-            printf("process block-%u-%d: %13lu = %5lu MB\n", i, j, size, size / 1024 / 1024);
+            printf("process block-%u-%u: %13lu = %5lu MB\n", i, j, size, size / 1024 / 1024);
             // seek to the start
             lseek(blockReader, 0, SEEK_SET);
 
-            uint32_t* readBuffer = calloc(size / sizeof(uint32_t), sizeof(uint32_t));
+            void* readBuffer = malloc(size);
             assert(readBuffer);
 
             uint64_t* encodingBufferU = calloc(size / sizeof(uint32_t), sizeof(uint64_t));
@@ -94,15 +109,13 @@ extern inline void mergeBySimple8bV2(const char* folder /*end with slash*/, uint
             uint32_t previousChunkV = 0;
             packedU = 0;
             packedV = 0;
+            size_t edgeSize = sizeOfEdgeWeight + 8;
 
             int n = read(blockReader, readBuffer, size);
             if (n == size) {
-                qsort(readBuffer, n / 8, 8, sortingEdgeU);
+                qsort(readBuffer, n / edgeSize, edgeSize, sortingEdgeU);
                 // n is the number of vertices
-                n = n >> 2;
-
-                // n must be even number
-                // assert((n & 1) == 0);
+                int edges = n / edgeSize;
 
                 // u, v 分開處理
                 // 先 pack u
@@ -112,65 +125,88 @@ extern inline void mergeBySimple8bV2(const char* folder /*end with slash*/, uint
                 // 反之 pack u
 
                 // compute delta
-                for (int x = 1; x < n / 2; x++) {
-                    encodingBufferU[x] = readBuffer[x * 2] ^ readBuffer[x * 2 - 2];
-                    encodingBufferV[x] = readBuffer[x * 2 + 1] ^ readBuffer[x * 2 - 1];
+                for (int x = 1; x < edges; x++) {
+                    // 4-byte u, 4-byte v, sizeOfEdgeWeight-byte weight
+                    uint32_t* cur = (uint32_t*)(readBuffer + x * edgeSize);
+                    uint32_t* pre = (uint32_t*)(readBuffer + (x - 1) * edgeSize);
+
+                    encodingBufferU[x] = cur[0] ^ pre[0];
+                    encodingBufferV[x] = cur[1] ^ pre[1];
                 }
 
-                if (n >= 1) {
-                    encodingBufferU[0] = readBuffer[0] ^ previousChunkU;
-                    encodingBufferV[0] = readBuffer[1] ^ previousChunkV;
+                if (n > 1) {
+                    uint32_t* firstEdge = (uint32_t*)(readBuffer);
+                    encodingBufferU[0] = firstEdge[0] ^ previousChunkU;
+                    encodingBufferV[0] = firstEdge[1] ^ previousChunkV;
+                }
+
+                // write edgeWeight to the file
+                if (sizeOfEdgeWeight) {
+                    void* edgeWeightBuffer = malloc(sizeOfEdgeWeight);
+                    for (int x = 0; x < edges; x++) {
+                        memcpy(edgeWeightBuffer, readBuffer + x * edgeSize + 8, sizeOfEdgeWeight);
+                        fwrite(edgeWeightBuffer, sizeOfEdgeWeight, 1, outputWeight);
+                    }
                 }
 
                 int encodingBufferULen = 0;
                 int encodingBufferVLen = 0;
-                while (encodingBufferVLen + encodingBufferULen < n) {
+                while (encodingBufferVLen + encodingBufferULen < edges * 2) {
                     if (packedU <= packedV) {
                         // encode for u
-                        int l = Simple8bEncode(encodingBufferU + encodingBufferULen, n / 2 - encodingBufferULen, writeBuffer + writeBufferLen);
+                        int l = Simple8bEncode(encodingBufferU + encodingBufferULen, edges - encodingBufferULen, writeBuffer.buffer + writeBuffer.len);
                         encodingBufferULen += l;
                         packedU += l;
+                        recorder.edges = packedU;
                     } else {
                         // encode for v
-                        int l = Simple8bEncode(encodingBufferV + encodingBufferVLen, n / 2 - encodingBufferVLen, writeBuffer + writeBufferLen);
+                        int l = Simple8bEncode(encodingBufferV + encodingBufferVLen, edges - encodingBufferVLen, writeBuffer.buffer + writeBuffer.len);
                         encodingBufferVLen += l;
                         packedV += l;
                     }
-                    writeBufferLen++;
-                    recorder.endOffset += 8;
+                    writeBuffer.len++;
+                    recorder.length += 8;
 
                     // when the writeBuffer is full, write back to file
-                    if (writeBufferLen == config.IOSIZE / 8) {
-                        ssize_t writtenBytes = write(f, writeBuffer, writeBufferLen * 8);
-                        assert(writtenBytes == writeBufferLen * 8);
+                    if (writeBuffer.len == writeBuffer.cap) {
+                        ssize_t writtenBytes = write(output, writeBuffer.buffer, writeBuffer.len * 8);
+                        assert(writtenBytes == writeBuffer.len * 8);
 
-                        writeBufferLen = 0;
+                        writeBuffer.len = 0;
 
                         if (packedU < packedV) {
                             encodingBufferVLen = encodingBufferVLen - (packedV - packedU);
+                            recorder.edges = packedU;
                         } else {
                             encodingBufferULen = encodingBufferULen - (packedU - packedV);
+                            recorder.edges = packedV;
                         }
 
                         // write offset file
                         // after writing, set the startOffset to be endOffset
                         fwrite(&recorder.mainAxis, sizeof(recorder.mainAxis), 1, offsetFile);
                         fwrite(&recorder.crossAxis, sizeof(recorder.crossAxis), 1, offsetFile);
-                        fwrite(&recorder.startOffset, sizeof(recorder.startOffset), 1, offsetFile);
-                        recorder.startOffset = recorder.endOffset;
+                        fwrite(&recorder.length, sizeof(recorder.length), 1, offsetFile);
+                        fwrite(&recorder.edges, sizeof(recorder.edges), 1, offsetFile);
+
+                        recorder.length = 0;
 
                         packedU = 0;
                         packedV = 0;
 
                         // reset the start edge of next offset block
-                        encodingBufferU[encodingBufferULen] = encodingBufferU[encodingBufferULen] ^ readBuffer[encodingBufferULen * 2 - 2];
-                        encodingBufferV[encodingBufferVLen] = encodingBufferV[encodingBufferVLen] ^ readBuffer[encodingBufferVLen * 2 - 1];
+                        uint32_t* lastBufferUEdge = readBuffer + (encodingBufferULen - 1) * edgeSize;
+                        uint32_t* lastBufferVEdge = readBuffer + (encodingBufferVLen - 1) * edgeSize;
+
+                        encodingBufferU[encodingBufferULen] = encodingBufferU[encodingBufferULen] ^ lastBufferUEdge[0];
+                        encodingBufferV[encodingBufferVLen] = encodingBufferV[encodingBufferVLen] ^ lastBufferVEdge[1];
                     }
                 }
 
                 // prepare read the next chunk
-                previousChunkU = readBuffer[n - 2];
-                previousChunkV = readBuffer[n - 1];
+                uint32_t* lastEdge = readBuffer + edges - 1;
+                previousChunkU = lastEdge[0];
+                previousChunkV = lastEdge[1];
             }
 
             close(blockReader);
@@ -179,30 +215,25 @@ extern inline void mergeBySimple8bV2(const char* folder /*end with slash*/, uint
             free(encodingBufferV);
 
             // after reading blockReader, write back the rest of content to the file
-            ssize_t writtenBytes = write(f, writeBuffer, writeBufferLen * 8);
-            assert(writtenBytes == writeBufferLen * 8);
-            writeBufferLen = 0;
+            ssize_t writtenBytes = write(output, writeBuffer.buffer, writeBuffer.len * sizeof(uint64_t));
+            assert(writtenBytes == writeBuffer.len * sizeof(uint64_t));
+            writeBuffer.len = 0;
 
             // write offset file
             // after writing, set the startOffset to be endOffset
             fwrite(&recorder.mainAxis, sizeof(recorder.mainAxis), 1, offsetFile);
             fwrite(&recorder.crossAxis, sizeof(recorder.crossAxis), 1, offsetFile);
-            fwrite(&recorder.startOffset, sizeof(recorder.startOffset), 1, offsetFile);
-            recorder.startOffset = recorder.endOffset;
+            fwrite(&recorder.length, sizeof(recorder.length), 1, offsetFile);
+            fwrite(&recorder.edges, sizeof(recorder.edges), 1, offsetFile);
+            recorder.length = 0;
 
             packedU = 0;
             packedV = 0;
         }
     }
 
-    // write the end of offset
-    recorder.mainAxis++;
-    recorder.crossAxis++;
-    fwrite(&recorder.mainAxis, sizeof(recorder.mainAxis), 1, offsetFile);
-    fwrite(&recorder.crossAxis, sizeof(recorder.crossAxis), 1, offsetFile);
-    fwrite(&recorder.endOffset, sizeof(recorder.endOffset), 1, offsetFile);
-
-    close(f);
+    close(output);
+    if (outputWeight) fclose(outputWeight);
     fclose(offsetFile);
-    free(writeBuffer);
+    free(writeBuffer.buffer);
 }

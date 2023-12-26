@@ -1,9 +1,9 @@
 #pragma once
-#include <fcntl.h>
 
 typedef struct offset {
-    off_t offset;
-    size_t length;
+    uint64_t offset;            // to read the corresponding edge file
+    uint64_t edgeWeightOffset;  // to read the corresponding weight file
+    uint64_t length;
     // for selective scheduling
     int crossAxis;
     int mainAxis;
@@ -18,7 +18,7 @@ typedef struct {
     int bottom;
 } OffsetQueue;
 
-void offsetQueue_Init(OffsetQueue* restrict q){
+void offsetQueue_Init(OffsetQueue* restrict q) {
     q->list = calloc(1024, sizeof(Offset*));
     q->cap = 1024;
     q->top = 0;
