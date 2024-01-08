@@ -11,7 +11,7 @@
 #include <unistd.h>    // read() write() pread()
 
 #include "../config/config.h"
-#include "../simple8b/decoding32.h"
+#include "../simple8b/encoding.h"
 #include "../time/time.h"
 #include "../util/circularQueue.h"
 #include "../util/util.h"
@@ -769,7 +769,7 @@ extern inline GridStreamer* streamer_NewGridStreamer(const Graph* g, Orient orie
         char* weightFileFn = util_JoinPath(g->dataDirectory, orientation == DestinationOrient ? "col-weight" : "row-weight");
         streamer->edgeWeightFd = open(weightFileFn, O_RDONLY, 0);
         assert(streamer->edgeWeightFd != -1);
-        streamer->edgeWeight = mmap(NULL, g->Edges * g->SizeOfEdgeWeight, PROT_READ,  MAP_PRIVATE, streamer->edgeWeightFd, 0);
+        streamer->edgeWeight = mmap(NULL, g->Edges * g->SizeOfEdgeWeight, PROT_READ, MAP_PRIVATE, streamer->edgeWeightFd, 0);
         assert(streamer->edgeWeight != MAP_FAILED);
         free(weightFileFn);
     } else {
@@ -897,6 +897,7 @@ extern inline VertexStreamer* graph_NewVertexStreamer(Graph* g, Vector* inDegree
     streamer->g = g;
     streamer->inDegree = inDegree;
     streamer->outDegree = outDegree;
+    streamer->threads = threads;
     streamer->offsets = NewOffsetVQueue();
 
     char* vertexOffsetFn = util_JoinPath(g->dataDirectory, "vertex-compressed-offset");
@@ -950,17 +951,17 @@ extern inline void streamer_FreeVertexStreamer(VertexStreamer* streamer) {
 typedef struct {
     int tid;
     VertexStreamer* streamer;
-    const void* channel;  // user defined channel
-    bool (*scheduler)(const OffsetV* off, const void* channel);
-    void (*fv)(uint32_t vertex, CircularQueue* edgeQueue, int inEdgesLen, int outEdgesLen, const void* channel);
+    void* channel;  // user defined channel
+    bool (*scheduler)(const OffsetV* off, void* channel);
+    void (*fv)(uint32_t vertex, CircularQueue* edgeQueue, int inEdgesLen, int outEdgesLen, void* channel);
 } VertexStreamerGridArgs;
 
 void* forEachVertexShard(void*);
 
 extern inline void streamer_ForVertexShard(VertexStreamer* restrict streamer,
-                                           bool scheduler(const OffsetV* off, const void* channel),
-                                           void (*fv)(uint32_t vertex, CircularQueue* edgeQueue, int inEdgesLen, int outEdgesLen, const void* channel),
-                                           const void* channel) {
+                                           bool scheduler(const OffsetV* off, void* channel),
+                                           void (*fv)(uint32_t vertex, CircularQueue* edgeQueue, int inEdgesLen, int outEdgesLen, void* channel),
+                                           void* channel) {
     offsetVQueue_StartRead(streamer->offsets);
     VertexStreamerGridArgs* channelSenderList = calloc(streamer->threads, sizeof(VertexStreamerGridArgs));
     for (int i = 0; i < streamer->threads; i++) {

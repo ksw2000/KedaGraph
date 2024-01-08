@@ -21,22 +21,22 @@ static inline uint64_t pack3(const uint64_t* restrict src);
 static inline uint64_t pack2(const uint64_t* restrict src);
 static inline uint64_t pack1(const uint64_t* restrict src);
 
-static inline void unpack240(uint64_t v, uint64_t* restrict dst);
-static inline void unpack120(uint64_t v, uint64_t* restrict dst);
-static inline void unpack60(uint64_t v, uint64_t* restrict dst);
-static inline void unpack30(uint64_t v, uint64_t* restrict dst);
-static inline void unpack20(uint64_t v, uint64_t* restrict dst);
-static inline void unpack15(uint64_t v, uint64_t* restrict dst);
-static inline void unpack12(uint64_t v, uint64_t* restrict dst);
-static inline void unpack10(uint64_t v, uint64_t* restrict dst);
-static inline void unpack8(uint64_t v, uint64_t* restrict dst);
-static inline void unpack7(uint64_t v, uint64_t* restrict dst);
-static inline void unpack6(uint64_t v, uint64_t* restrict dst);
-static inline void unpack5(uint64_t v, uint64_t* restrict dst);
-static inline void unpack4(uint64_t v, uint64_t* restrict dst);
-static inline void unpack3(uint64_t v, uint64_t* restrict dst);
-static inline void unpack2(uint64_t v, uint64_t* restrict dst);
-static inline void unpack1(uint64_t v, uint64_t* restrict dst);
+static inline void unpack240(uint64_t v, uint32_t* restrict dst);
+static inline void unpack120(uint64_t v, uint32_t* restrict dst);
+static inline void unpack60(uint64_t v, uint32_t* restrict dst);
+static inline void unpack30(uint64_t v, uint32_t* restrict dst);
+static inline void unpack20(uint64_t v, uint32_t* restrict dst);
+static inline void unpack15(uint64_t v, uint32_t* restrict dst);
+static inline void unpack12(uint64_t v, uint32_t* restrict dst);
+static inline void unpack10(uint64_t v, uint32_t* restrict dst);
+static inline void unpack8(uint64_t v, uint32_t* restrict dst);
+static inline void unpack7(uint64_t v, uint32_t* restrict dst);
+static inline void unpack6(uint64_t v, uint32_t* restrict dst);
+static inline void unpack5(uint64_t v, uint32_t* restrict dst);
+static inline void unpack4(uint64_t v, uint32_t* restrict dst);
+static inline void unpack3(uint64_t v, uint32_t* restrict dst);
+static inline void unpack2(uint64_t v, uint32_t* restrict dst);
+static inline void unpack1(uint64_t v, uint32_t* restrict dst);
 
 static inline bool canPack(const uint64_t* restrict src, int srcLen, int n, int bits) {
     if (srcLen < n) {
@@ -69,7 +69,7 @@ static inline bool canPack(const uint64_t* restrict src, int srcLen, int n, int 
 struct packing {
     const int n;
     const int bit;
-    void (*const unpack)(uint64_t, uint64_t* restrict);
+    void (*const unpack)(uint64_t, uint32_t* restrict);
     uint64_t (*const pack)(const uint64_t* restrict);
 };
 
@@ -151,13 +151,6 @@ extern inline const int Simple8bEncode(const uint64_t* restrict src, int srcLen,
     }
     *encoded = 0ULL;
     return 0;
-}
-
-// the length of dst should be larger or equal than 240
-extern inline const int Simple8bDecode(uint64_t* restrict dst, uint64_t v) {
-    uint64_t sel = v >> 60;
-    selector[sel].unpack(v, dst);
-    return selector[sel].n;
 }
 
 static inline uint64_t pack240(const uint64_t* restrict src) {
@@ -407,19 +400,25 @@ static inline uint64_t pack1(const uint64_t* restrict src) {
            src[0];
 }
 
-static inline void unpack240(uint64_t v, uint64_t* restrict dst) {
+extern inline const int Simple8bDecode(uint32_t* restrict dst, uint64_t v) {
+    uint64_t sel = v >> 60;
+    selector[sel].unpack(v, dst);
+    return selector[sel].n;
+}
+
+static inline void unpack240(uint64_t v, uint32_t* restrict dst) {
     for (int i = 0; i < 240; i++) {
         dst[i] = 1;
     }
 }
 
-static inline void unpack120(uint64_t v, uint64_t* restrict dst) {
+static inline void unpack120(uint64_t v, uint32_t* restrict dst) {
     for (int i = 0; i < 240; i++) {
         dst[i] = 1;
     }
 }
 
-static inline void unpack60(uint64_t v, uint64_t* restrict dst) {
+static inline void unpack60(uint64_t v, uint32_t* restrict dst) {
     dst[0] = v & 1;
     dst[1] = (v >> 1) & 1;
     dst[2] = (v >> 2) & 1;
@@ -482,7 +481,7 @@ static inline void unpack60(uint64_t v, uint64_t* restrict dst) {
     dst[59] = (v >> 59) & 1;
 }
 
-static inline void unpack30(uint64_t v, uint64_t* restrict dst) {
+static inline void unpack30(uint64_t v, uint32_t* restrict dst) {
     dst[0] = v & 3;
     dst[1] = (v >> 2) & 3;
     dst[2] = (v >> 4) & 3;
@@ -515,7 +514,7 @@ static inline void unpack30(uint64_t v, uint64_t* restrict dst) {
     dst[29] = (v >> 58) & 3;
 }
 
-static inline void unpack20(uint64_t v, uint64_t* restrict dst) {
+static inline void unpack20(uint64_t v, uint32_t* restrict dst) {
     dst[0] = v & 7;
     dst[1] = (v >> 3) & 7;
     dst[2] = (v >> 6) & 7;
@@ -538,7 +537,7 @@ static inline void unpack20(uint64_t v, uint64_t* restrict dst) {
     dst[19] = (v >> 57) & 7;
 }
 
-static inline void unpack15(uint64_t v, uint64_t* restrict dst) {
+static inline void unpack15(uint64_t v, uint32_t* restrict dst) {
     dst[0] = v & 15;
     dst[1] = (v >> 4) & 15;
     dst[2] = (v >> 8) & 15;
@@ -556,7 +555,7 @@ static inline void unpack15(uint64_t v, uint64_t* restrict dst) {
     dst[14] = (v >> 56) & 15;
 }
 
-static inline void unpack12(uint64_t v, uint64_t* restrict dst) {
+static inline void unpack12(uint64_t v, uint32_t* restrict dst) {
     dst[0] = v & 31;
     dst[1] = (v >> 5) & 31;
     dst[2] = (v >> 10) & 31;
@@ -571,7 +570,7 @@ static inline void unpack12(uint64_t v, uint64_t* restrict dst) {
     dst[11] = (v >> 55) & 31;
 }
 
-static inline void unpack10(uint64_t v, uint64_t* restrict dst) {
+static inline void unpack10(uint64_t v, uint32_t* restrict dst) {
     dst[0] = v & 63;
     dst[1] = (v >> 6) & 63;
     dst[2] = (v >> 12) & 63;
@@ -584,7 +583,7 @@ static inline void unpack10(uint64_t v, uint64_t* restrict dst) {
     dst[9] = (v >> 54) & 63;
 }
 
-static inline void unpack8(uint64_t v, uint64_t* restrict dst) {
+static inline void unpack8(uint64_t v, uint32_t* restrict dst) {
     dst[0] = v & 127;
     dst[1] = (v >> 7) & 127;
     dst[2] = (v >> 14) & 127;
@@ -595,7 +594,7 @@ static inline void unpack8(uint64_t v, uint64_t* restrict dst) {
     dst[7] = (v >> 49) & 127;
 }
 
-static inline void unpack7(uint64_t v, uint64_t* restrict dst) {
+static inline void unpack7(uint64_t v, uint32_t* restrict dst) {
     dst[0] = v & 255;
     dst[1] = (v >> 8) & 255;
     dst[2] = (v >> 16) & 255;
@@ -605,7 +604,7 @@ static inline void unpack7(uint64_t v, uint64_t* restrict dst) {
     dst[6] = (v >> 48) & 255;
 }
 
-static inline void unpack6(uint64_t v, uint64_t* restrict dst) {
+static inline void unpack6(uint64_t v, uint32_t* restrict dst) {
     dst[0] = v & 1023;
     dst[1] = (v >> 10) & 1023;
     dst[2] = (v >> 20) & 1023;
@@ -614,7 +613,7 @@ static inline void unpack6(uint64_t v, uint64_t* restrict dst) {
     dst[5] = (v >> 50) & 1023;
 }
 
-static inline void unpack5(uint64_t v, uint64_t* restrict dst) {
+static inline void unpack5(uint64_t v, uint32_t* restrict dst) {
     dst[0] = v & 4095;
     dst[1] = (v >> 12) & 4095;
     dst[2] = (v >> 24) & 4095;
@@ -622,24 +621,24 @@ static inline void unpack5(uint64_t v, uint64_t* restrict dst) {
     dst[4] = (v >> 48) & 4095;
 }
 
-static inline void unpack4(uint64_t v, uint64_t* restrict dst) {
+static inline void unpack4(uint64_t v, uint32_t* restrict dst) {
     dst[0] = v & 32767;
     dst[1] = (v >> 15) & 32767;
     dst[2] = (v >> 30) & 32767;
     dst[3] = (v >> 45) & 32767;
 }
 
-static inline void unpack3(uint64_t v, uint64_t* restrict dst) {
+static inline void unpack3(uint64_t v, uint32_t* restrict dst) {
     dst[0] = v & 1048575;
     dst[1] = (v >> 20) & 1048575;
     dst[2] = (v >> 40) & 1048575;
 }
 
-static inline void unpack2(uint64_t v, uint64_t* restrict dst) {
+static inline void unpack2(uint64_t v, uint32_t* restrict dst) {
     dst[0] = v & 1073741823;
     dst[1] = (v >> 30) & 1073741823;
 }
 
-static inline void unpack1(uint64_t v, uint64_t* restrict dst) {
+static inline void unpack1(uint64_t v, uint32_t* restrict dst) {
     dst[0] = v & 1152921504606846975;
 }
