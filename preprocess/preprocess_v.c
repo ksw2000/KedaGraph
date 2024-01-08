@@ -3,127 +3,127 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 #include "../config/config.h"
-#include "../simple8b/encoding.h"
+#include "../graph/graph.h"
 #include "../time/time.h"
 #include "../util/circularQueue.h"
 #include "../util/util.h"
 #include "../vector/vector.h"
 
 int sortInIncreasingOrder(const void* a, const void* b) {
-    return *((uint64_t*)a) - *((uint64_t*)b);
+    return *((uint32_t*)a) - *((uint32_t*)b);
 }
 
-void generateEdgeList(const Vector* degree, const char* input, uint32_t vertices, uint32_t partitions, size_t edgeWeightUnit, const char* mode) {
-    const int writeBufferCap = config.IOSIZE / 8;
-    int writeBufferLen = 0;
-    uint64_t* writeBuffer = calloc(writeBufferCap, sizeof(uint64_t));
-    assert(writeBuffer);
+struct generateEdgeListForShardPChannel {
+    uint32_t p;
+    Vector* degreeOffset;
+    void* output;
+    size_t sizeOfEdgeWeight;
+    uint32_t begin;
+    Orient orientation;
+};
 
-    for (uint32_t p = 0; p < partitions; p++) {
+bool schedulerForShardP(const Offset* off, void* channel) {
+    struct generateEdgeListForShardPChannel* ch = channel;
+    return off->mainAxis == ch->p;
+}
+
+static inline void fe(const WeightedEdge* restrict eList, int eLen, void* channel) {
+    // edgeList[degreeOffset[u - begin]++] = (uint64_t)v;
+    struct generateEdgeListForShardPChannel* ch = channel;
+    if (ch->orientation == DestinationOrient) {
+        for (int i = 0; i < eLen; i++) {
+            const WeightedEdge e = eList[i];
+            uint32_t index = vector_GetUint32(ch->degreeOffset, e.V - ch->begin);
+            index = index * (sizeof(uint32_t) + ch->sizeOfEdgeWeight);
+            // copy vertex
+            memcpy(ch->output + index, &e.U, sizeof(uint32_t));
+            // copy edge weight
+            memcpy(ch->output + index + sizeof(uint32_t), &e.W, ch->sizeOfEdgeWeight);
+            vector_AtomicAddUint32(ch->degreeOffset, e.V - ch->begin, 1);
+        }
+    } else {
+        for (int i = 0; i < eLen; i++) {
+            const WeightedEdge e = eList[i];
+            uint32_t index = vector_GetUint32(ch->degreeOffset, e.U - ch->begin);
+            index = index * (sizeof(uint32_t) + ch->sizeOfEdgeWeight);
+            // copy vertex
+            memcpy(ch->output + index, &e.V, sizeof(uint32_t));
+            // copy edge weight
+            memcpy(ch->output + index + sizeof(uint32_t), &e.W, ch->sizeOfEdgeWeight);
+            vector_AtomicAddUint32(ch->degreeOffset, e.U - ch->begin, 1);
+        }
+    }
+}
+
+void generateEdgeListForShardP(const Offset* off, const void* compressedEdgeList, int compressedEdgeLen, const void* edgeWeightList, void* channel) {
+    struct generateEdgeListForShardPChannel* ch = channel;
+    simple8bDecodeWeightedEdgeStream((uint64_t*)compressedEdgeList, compressedEdgeLen >> 3, edgeWeightList, ch->sizeOfEdgeWeight, fe, channel);
+}
+
+// 做法是建立 inEdges-p
+// 每個 element 由 另一個頂點和 邊的權重組合而成
+void generateEdgeList(const Vector* degree, const char* input, int threads, size_t edgeWeightUnit, const char* mode) {
+    Graph* g = NewGraph(input, Compress_Simple8b2);
+    Orient orientation = !strcmp(mode, "inEdges") ? DestinationOrient : SourceOrient;
+    GridStreamer* streamer = streamer_NewGridStreamer(g, orientation, threads);
+    struct generateEdgeListForShardPChannel ch;
+    for (uint32_t p = 0; p < g->Partitions; p++) {
+        // get the begin vertexID & end vertexID of the partition `p`
         uint32_t begin, end;
-        util_GetPartitionRange(vertices, partitions, p, &begin, &end);
-        uint32_t* degreeOffset = calloc(end - begin + 1, sizeof(uint32_t));
-        assert(degreeOffset);
+        util_GetPartitionRange(g->Vertices, g->Partitions, p, &begin, &end);
 
+        // create output file
+        char outputFn[64];
+        sprintf(outputFn, "%s-%u", mode, p);
+
+        ch.p = p;
+        ch.degreeOffset = NewVector("", true, end - begin + 1, sizeof(uint32_t));
         uint32_t edges = 0;
         for (uint32_t i = begin; i < end; i++) {
             edges += vector_GetUint32(degree, i);
-            degreeOffset[i + 1 - begin] = edges;
+            vector_SetUint32(ch.degreeOffset, i + 1 - begin, edges);
         }
+        ch.output = calloc(edges, sizeof(uint32_t) + g->SizeOfEdgeWeight);
+        ch.sizeOfEdgeWeight = g->SizeOfEdgeWeight;
+        ch.begin = begin;
+        ch.orientation = orientation;
 
-        char outputFn[64];
-        sprintf(outputFn, "%s-%u", mode, p);
-        char* outputFilename = util_JoinPath(input, outputFn);
-        int output = open(outputFilename, O_RDWR | O_CREAT, 0666);
-        assert(output != -1);
-        free(outputFilename);
-
-        uint64_t* edgeList = calloc(edges, sizeof(uint64_t));
-        assert(edgeList);
-
-        size_t edgeSize = sizeof(uint32_t) * 2 + edgeWeightUnit;
-        void* edge = malloc(edgeSize);
-        assert(edge);
-
-        // read files
-        if (!strcmp(mode, "inEdges")) {
-            for (uint32_t i = 0; i < partitions; i++) {
-                char* readBlock = calloc(strlen(input) + 64, sizeof(char));
-                sprintf(readBlock, "%sblock-%u-%u", input, i, p);
-                FILE* fd = fopen(readBlock, "rb");
-                assert(fd);
-                free(readBlock);
-                for (int n = fread(edge, edgeSize, 1, fd); n > 0; n = fread(edge, edgeSize, 1, fd)) {
-                    uint32_t u = *((uint32_t*)(edge));
-                    uint32_t v = *((uint32_t*)(edge + 4));
-                    edgeList[degreeOffset[v - begin]++] = (uint64_t)u;
-                }
-                fclose(fd);
-            }
-        } else {
-            for (uint32_t i = 0; i < partitions; i++) {
-                char* readBlock = calloc(strlen(input) + 64, sizeof(char));
-                sprintf(readBlock, "%sblock-%u-%u", input, p, i);
-                FILE* fd = fopen(readBlock, "rb");
-                assert(fd);
-                free(readBlock);
-                for (int n = fread(edge, edgeSize, 1, fd); n > 0; n = fread(edge, edgeSize, 1, fd)) {
-                    uint32_t u = *((uint32_t*)(edge));
-                    uint32_t v = *((uint32_t*)(edge + 4));
-                    edgeList[degreeOffset[u - begin]++] = (uint64_t)v;
-                }
-                fclose(fd);
-            }
-        }
+        streamer_ForEachGrid(streamer, schedulerForShardP, generateEdgeListForShardP, &ch);
 
         // rollback
         for (uint32_t v = end - begin; v >= 1; v--) {
-            degreeOffset[v] = degreeOffset[v - 1];
+            vector_SetUint32(ch.degreeOffset, v, vector_GetUint32(ch.degreeOffset, v - 1));
         }
-        degreeOffset[0] = 0;
+        vector_SetUint32(ch.degreeOffset, 0, 0);
 
-        // sorting
-        for (uint32_t v = begin; v < end; v++) {
-            uint32_t start = degreeOffset[v - begin];
-            uint32_t len = degreeOffset[v - begin + 1] - start;
-            qsort(edgeList + start, len, sizeof(uint64_t), sortInIncreasingOrder);
-        }
-
-        // compute delta
-        uint64_t delta = 0;
-        for (int i = 0; i < edges; i++) {
-            edgeList[i] = delta ^ edgeList[i];
-            delta = delta ^ edgeList[i];
+        // sort by vertex
+        for (uint32_t i = begin; i < end; i++) {
+            uint32_t start = vector_GetUint32(ch.degreeOffset, i - begin);
+            uint32_t len = vector_GetUint32(ch.degreeOffset, i - begin + 1) - start;
+            qsort(ch.output + start * (g->SizeOfEdgeWeight + sizeof(uint32_t)), len, g->SizeOfEdgeWeight + sizeof(uint32_t), sortInIncreasingOrder);
         }
 
-        // compress by simple8b
-        writeBufferLen = 0;
-        for (uint32_t i = 0; i < edges;) {
-            int encoded = Simple8bEncode(edgeList + i, edges - i, writeBuffer + writeBufferLen);
-            i += encoded;
-            writeBufferLen++;
-            // if writeBufferLen is full
-            if (writeBufferLen == writeBufferCap) {
-                int n = write(output, writeBuffer, writeBufferLen * sizeof(uint64_t));
-                assert(n == writeBufferLen * sizeof(uint64_t));
-                writeBufferLen = 0;
-            }
-        }
-
-        // write the remain data
-        int n = write(output, writeBuffer, writeBufferLen * sizeof(uint64_t));
-        assert(n == writeBufferLen * sizeof(uint64_t));
-        writeBufferLen = 0;
-
-        free(edgeList);
-        free(edge);
-        free(degreeOffset);
-        close(output);
+        char* outputFilename = util_JoinPath(input, outputFn);
+        int outputFd = open(outputFilename, O_RDWR | O_CREAT, 0666);
+        assert(outputFd != -1);
+        free(outputFilename);
+        uint64_t writingBytes = (uint64_t)(edges) * (sizeof(uint32_t) + g->SizeOfEdgeWeight);
+        uint64_t written = write(outputFd, ch.output, writingBytes);
+        assert(written == writingBytes);
+        close(outputFd);
+        free(ch.output);
+        vector_Close(ch.degreeOffset);
+        free(ch.degreeOffset);
     }
-    free(writeBuffer);
+
+    streamer_FreeGridStreamer(streamer);
+    free(streamer);
+    graph_Free(g);
+    free(g);
 }
 
 struct stack {
@@ -171,7 +171,9 @@ struct bufferOffset {
     uint64_t len;
 };
 
-void mergeEdgeList(const Vector* restrict inDegree, const Vector* restrict outDegree, const char* input, uint32_t vertices, uint32_t partitions, bool align) {
+// Notice: If there are a vertex whose (inEdges+outEdges)*4 is over then config.IOSIZE,
+// mergeEdgeList() cannot work.
+void mergeEdgeList(const Vector* restrict inDegree, const Vector* restrict outDegree, const char* input, uint32_t vertices, uint32_t partitions, size_t edgeWeightUnit, bool align) {
     char* outFn = util_JoinPath(input, "vertex-compressed");
     int out = open(outFn, O_RDWR | O_CREAT, 0666);
     if (out == -1) {
@@ -197,22 +199,16 @@ void mergeEdgeList(const Vector* restrict inDegree, const Vector* restrict outDe
 
     char outEdgeFn[64];
     char inEdgeFn[64];
-    uint64_t decodedIn[240];
-    uint64_t decodedOut[240];
-
-    void* readBuffer = malloc(config.IOSIZE);
-    assert(readBuffer);
 
     const int writeBufferCap = config.IOSIZE >> 3;
     uint64_t* writeBuffer = calloc(writeBufferCap, sizeof(uint64_t));
     assert(writeBuffer);
 
     struct stack* waitingCompression = newStack(256);
-    const int compressionThreshold = 256;
     uint64_t writtenBytes;  // used for check if write() is successful
 
-    CircularQueue* inWQ = NewCircularQueue(2048);
-    CircularQueue* outWQ = NewCircularQueue(2048);
+    CircularQueue* inWQ = NewCircularQueue(config.IOSIZE);
+    CircularQueue* outWQ = NewCircularQueue(config.IOSIZE);
 
     int writeBufferLen = 0;
     int processed = 0;
@@ -222,47 +218,47 @@ void mergeEdgeList(const Vector* restrict inDegree, const Vector* restrict outDe
         uint32_t decodedDeltaIn = 0;
         uint32_t decodedDeltaOut = 0;
 
+        // STEP1: Read outEdges and inEdges from disk
         sprintf(outEdgeFn, "outEdges-%u", p);
         char* outEdgeFilename = util_JoinPath(input, outEdgeFn);
         int outEdgeFd = open(outEdgeFilename, O_RDONLY);
         assert(outEdgeFd != -1);
         free(outEdgeFilename);
+        uint64_t outEdgeFileSize = lseek(outEdgeFd, 0, SEEK_END);
+        lseek(outEdgeFd, 0, SEEK_SET);
 
         sprintf(inEdgeFn, "inEdges-%u", p);
         char* inEdgeFilename = util_JoinPath(input, inEdgeFn);
         int inEdgeFd = open(inEdgeFilename, O_RDONLY);
         assert(inEdgeFd != -1);
         free(inEdgeFilename);
+        uint64_t inEdgeFileSize = lseek(inEdgeFd, 0, SEEK_END);
+        lseek(inEdgeFd, 0, SEEK_SET);
+
+        void* outEdgesAddress = mmap(NULL, outEdgeFileSize, PROT_READ, MAP_PRIVATE, outEdgeFd, 0);
+        int outEdgesAddressIndex = 0;
+        void* inEdgesAddress = mmap(NULL, inEdgeFileSize, PROT_READ, MAP_PRIVATE, inEdgeFd, 0);
+        int inEdgesAddressIndex = 0;
 
         uint32_t begin, end;
         util_GetPartitionRange(vertices, partitions, p, &begin, &end);
 
         for (uint32_t nowProcessing = begin; nowProcessing < end;) {
-            int n = read(inEdgeFd, readBuffer, config.IOSIZE);
-            for (int i = 0; i < n; i += 8) {
-                int unCompressed = Simple8bDecode(decodedIn, *(uint64_t*)(readBuffer + i));
-                for (int j = 0; j < unCompressed; j++) {
-                    decodedDeltaIn = decodedDeltaIn ^ decodedIn[j];
-                    circularQueue_EnQueue(inWQ, decodedDeltaIn);
-                }
-            }
-
-            n = read(outEdgeFd, readBuffer, config.IOSIZE);
-            for (int i = 0; i < n; i += 8) {
-                int unCompressed = Simple8bDecode(decodedOut, *(uint64_t*)(readBuffer + i));
-                for (int j = 0; j < unCompressed; j++) {
-                    decodedDeltaOut = decodedDeltaOut ^ decodedOut[j];
-                    circularQueue_EnQueue(outWQ, decodedDeltaOut);
-                }
-            }
-
             int inEdges = vector_GetUint32(inDegree, nowProcessing);
             int outEdges = vector_GetUint32(outDegree, nowProcessing);
+            for (int i = 0; i < inEdges; i++) {
+                circularQueue_EnQueue(inWQ, *(uint32_t*)(inEdgesAddress + inEdgesAddressIndex));
+                inEdgesAddressIndex += sizeof(uint32_t) + edgeWeightUnit;
+            }
+            for (int i = 0; i < outEdges; i++) {
+                circularQueue_EnQueue(outWQ, *(uint32_t*)(outEdgesAddress + outEdgesAddressIndex));
+                outEdgesAddressIndex += sizeof(uint32_t) + edgeWeightUnit;
+            }
+            // If the waitingQueue is largeEnough for next step encoding and writing
             while (inEdges <= inWQ->len && outEdges <= outWQ->len) {
-                // 將 waitingCompression 寫入 writeBuffer
+                // when waitingCompression is larger than 240, try to compress
                 int compressed = 0;
-                // while (writeBufferLen + compressionThreshold <= writeBufferCap && waitingCompression->len - compressed > 0) {
-                while (waitingCompression->len - compressed > compressionThreshold) {
+                while (waitingCompression->len - compressed > 240) {
                     compressed += Simple8bEncode(waitingCompression->list + compressed, waitingCompression->len - compressed, writeBuffer + writeBufferLen);
                     writeBufferLen++;
                     assert(writeBufferLen <= writeBufferCap);
@@ -314,15 +310,16 @@ void mergeEdgeList(const Vector* restrict inDegree, const Vector* restrict outDe
                 }
 
                 nowProcessing++;
-                if (nowProcessing < end) {
-                    inEdges = vector_GetUint32(inDegree, nowProcessing);
-                    outEdges = vector_GetUint32(outDegree, nowProcessing);
-                } else {
+                if (nowProcessing >= end) {
                     break;
                 }
+                inEdges = vector_GetUint32(inDegree, nowProcessing);
+                outEdges = vector_GetUint32(outDegree, nowProcessing);
             }
         }
 
+        munmap(inEdgesAddress, inEdgeFileSize);
+        munmap(outEdgesAddress, outEdgeFileSize);
         close(inEdgeFd);
         close(outEdgeFd);
         printf("complete partition: %u\n", p);
@@ -348,38 +345,37 @@ void mergeEdgeList(const Vector* restrict inDegree, const Vector* restrict outDe
     free(outWQ);
     freeStack(waitingCompression);
     free(waitingCompression);
-    free(readBuffer);
     free(writeBuffer);
     close(out);
     close(outOffsetFd);
 }
 
 int main() {
-    // const char* input = "/home/inhpc/Documents/data/LiveJournal_cgraph_p4/";
-    // const uint32_t vertices = 4847571;
-    // const uint32_t partitions = 4;
+    const char* input = "/home/inhpc/Documents/data/cgraph/LiveJournal_with_weight_p4";
+    const uint32_t vertices = 4847571;
+    const uint32_t partitions = 4;
+    const size_t edgeWeightUnit = 4;
+
+    // const char* input = "/home/inhpc/Documents/data/Twitter2010_cgraph_p48/";
+    // const uint32_t vertices = 41652230;
+    // const uint32_t partitions = 48;
     // const size_t edgeWeightUnit = 0;
 
-    const char* input = "/home/inhpc/Documents/data/Twitter2010_cgraph_p48_3/";
-    const uint32_t vertices = 41652230;
-    const uint32_t partitions = 48;
-    const size_t edgeWeightUnit = 0;
-
     Vector* inDegree = NewVector("", true, vertices, sizeof(uint32_t));
-    char* inDegreeMappingFn = util_JoinPath(input, "indegree.cgraph");
+    char* inDegreeMappingFn = util_JoinPath(input, "in-degree.vector4");
     vector_MMapFileToMemory(inDegree, inDegreeMappingFn);
     free(inDegreeMappingFn);
 
     Vector* outDegree = NewVector("", true, vertices, sizeof(uint32_t));
-    char* outDegreeMappingFn = util_JoinPath(input, "outdegree.cgraph");
+    char* outDegreeMappingFn = util_JoinPath(input, "out-degree.vector4");
     vector_MMapFileToMemory(outDegree, outDegreeMappingFn);
     free(outDegreeMappingFn);
 
-    generateEdgeList(inDegree, input, vertices, partitions, edgeWeightUnit, "inEdges");
+    generateEdgeList(inDegree, input, 8, edgeWeightUnit, "inEdges");
     printf("generateEdgeList inEdges: done\n");
-    generateEdgeList(outDegree, input, vertices, partitions, edgeWeightUnit, "outEdges");
+    generateEdgeList(outDegree, input, 8, edgeWeightUnit, "outEdges");
     printf("generateEdgeList outEdges: done\n");
-    mergeEdgeList(inDegree, outDegree, input, vertices, partitions, true);
+    mergeEdgeList(inDegree, outDegree, input, vertices, partitions, edgeWeightUnit, true);
 
     vector_Close(inDegree);
     free(inDegree);
