@@ -1,6 +1,6 @@
 #pragma once
 
-const static struct config{
+const struct config{
     const int PAGESIZE;
     const int IOSIZE;
 } config = {

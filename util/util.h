@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-// return range by pointer *begin, *end
+// return range by pointer *begin, *end [begin, end)
 extern inline void util_GetPartitionRange(uint32_t vertices, uint32_t partitions, uint32_t partitionID, uint32_t* restrict begin, uint32_t* restrict end) {
     uint32_t splitPartition = vertices % partitions;
     uint32_t partitionSize = vertices / partitions + 1;

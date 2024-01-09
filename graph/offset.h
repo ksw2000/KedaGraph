@@ -5,8 +5,8 @@ typedef struct offset {
     uint64_t edgeWeightOffset;  // to read the corresponding weight file
     uint64_t length;
     // for selective scheduling
-    int crossAxis;
-    int mainAxis;
+    uint32_t crossAxis;
+    uint32_t mainAxis;
     int offsetID;
     void* cached;
 } Offset;

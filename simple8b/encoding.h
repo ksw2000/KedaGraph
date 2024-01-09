@@ -73,7 +73,7 @@ struct packing {
     uint64_t (*const pack)(const uint64_t* restrict);
 };
 
-const static struct packing selector[] = {
+const struct packing selector[] = {
     {240, 0, unpack240, pack240},
     {120, 0, unpack120, pack120},
     {60, 1, unpack60, pack60},
@@ -95,7 +95,7 @@ const static struct packing selector[] = {
 // Encode packs as many values into a single uint64.  It returns the packed
 // uint64, how many values from src were packed, or an error if the values exceed
 // the maximum value range.
-extern inline const int Simple8bEncode(const uint64_t* restrict src, int srcLen, uint64_t* restrict encoded) {
+extern inline int Simple8bEncode(const uint64_t* restrict src, int srcLen, uint64_t* restrict encoded) {
     if (canPack(src, srcLen, 240, 0)) {
         *encoded = 0ULL;
         return 240;
@@ -400,7 +400,7 @@ static inline uint64_t pack1(const uint64_t* restrict src) {
            src[0];
 }
 
-extern inline const int Simple8bDecode(uint32_t* restrict dst, uint64_t v) {
+extern inline int Simple8bDecode(uint32_t* restrict dst, uint64_t v) {
     uint64_t sel = v >> 60;
     selector[sel].unpack(v, dst);
     return selector[sel].n;

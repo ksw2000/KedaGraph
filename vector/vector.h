@@ -72,6 +72,10 @@ extern inline void vector_Close(Vector* vec) {
     }
 }
 
+extern inline int64_t vector_Size(Vector* restrict vec){
+    return (int64_t)(vec->len) * (int64_t)(vec->unit);
+}
+
 extern inline void vector_MMapFileToMemory(Vector* vec, const char* fn) {
     if (!vec->inMemory) return;
     // vec->filename = fn;

@@ -1,8 +1,11 @@
 #pragma once
 #include <fcntl.h>
+#include <stdint.h>
+#include <stdlib.h>
 
 typedef struct offsetV {
-    off_t offset;
+    uint64_t offset;            // to read the corresponding edge file
+    uint64_t edgeWeightOffset;  // to read the corresponding weight file
     size_t length;
     uint32_t startVertexID;
     uint32_t endVertexID;
@@ -17,13 +20,11 @@ typedef struct {
     int bottom;
 } OffsetVQueue;
 
-OffsetVQueue* NewOffsetVQueue() {
-    OffsetVQueue* q = calloc(1, sizeof(OffsetVQueue));
+void offsetVQueue_Init(OffsetVQueue* restrict q) {
     q->list = calloc(1024, sizeof(OffsetV*));
     q->cap = 1024;
     q->top = 0;
     q->bottom = 0;
-    return q;
 }
 
 extern inline void offsetVQueue_Free(OffsetVQueue* q) {

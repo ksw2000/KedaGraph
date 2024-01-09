@@ -123,7 +123,7 @@ extern inline Vector* graph_GetOutDegree(const Graph* restrict g) {
     return degree;
 }
 
-static inline OffsetQueue* getOffset(OffsetQueue* queue, const Graph* restrict g, Orient orientation) {
+static inline void getOffset(OffsetQueue* queue, const Graph* restrict g, Orient orientation) {
     char* input = calloc(strlen(g->dataDirectory) + 32, sizeof(char));
     strcpy(input, g->dataDirectory);
     switch (orientation) {
@@ -156,8 +156,8 @@ static inline OffsetQueue* getOffset(OffsetQueue* queue, const Graph* restrict g
     // generate offset
     int64_t offsetAccumulator = 0;
     int k = 0;
-    for (int i = 0; i < g->Partitions; i++) {
-        for (int j = 0; j < g->Partitions; j++) {
+    for (uint32_t i = 0; i < g->Partitions; i++) {
+        for (uint32_t j = 0; j < g->Partitions; j++) {
             int64_t beginOffset = offsets[i * g->Partitions + j];
             if (beginOffset - offsetAccumulator >= config.PAGESIZE) {
                 offsetAccumulator = beginOffset / config.PAGESIZE * config.PAGESIZE;
@@ -593,7 +593,7 @@ void* forEachPrimaryGrid(void* receiver) {
         bool offIDisForIntraPropagation = false;
 
         pthread_mutex_lock(&streamer->lock);
-        for (int i = 0; i < g->Partitions; i++) {
+        for (uint32_t i = 0; i < g->Partitions; i++) {
             // register that `afterProcessingAShardFunction` is now being processing
             if (offsetShardLevelUnDoneNumber[i] == 0) {
                 doAfterProcessingAShardFunction = i;
@@ -618,7 +618,7 @@ void* forEachPrimaryGrid(void* receiver) {
                     break;
                 } else {
                     bool ok = true;
-                    for (int j = 0; j <= offsets->list[i]->crossAxis; j++) {
+                    for (uint32_t j = 0; j <= offsets->list[i]->crossAxis; j++) {
                         ok = ok && (offsetShardLevelUnDoneNumber[j] == shardLevelState_afterProcessingFuncIsDone || offsetShardLevelUnDoneNumber[j] == shardLevelState_done);
                     }
                     if (ok) {
@@ -872,7 +872,7 @@ void* forEachGrid(void* receiver) {
 // ------------------------------ STRATEGY3 ------------------------------
 
 typedef struct {
-    OffsetVQueue* offsets;
+    OffsetVQueue offsets;
     int fd;
     const Graph* g;
     Vector* inDegree;
@@ -881,16 +881,12 @@ typedef struct {
     int threads;
     pthread_t* threadList;
     void* bufferInHeap;
+    // mmap weight edge file
+    int edgeWeightFd;
+    void* edgeWeight;
 } VertexStreamer;
 
-typedef struct {
-    uint32_t startVertexID;
-    uint32_t numOfPacked;
-    uint64_t start;
-    uint64_t len;
-} vertexOffset;
-
-extern inline VertexStreamer* graph_NewVertexStreamer(Graph* g, Vector* inDegree, Vector* outDegree, int threads) {
+extern inline VertexStreamer* streamer_NewVertexStreamer(Graph* g, Vector* inDegree, Vector* outDegree, int threads) {
     VertexStreamer* streamer = calloc(1, sizeof(VertexStreamer));
     assert(streamer);
 
@@ -898,20 +894,28 @@ extern inline VertexStreamer* graph_NewVertexStreamer(Graph* g, Vector* inDegree
     streamer->inDegree = inDegree;
     streamer->outDegree = outDegree;
     streamer->threads = threads;
-    streamer->offsets = NewOffsetVQueue();
+    offsetVQueue_Init(&streamer->offsets);
 
     char* vertexOffsetFn = util_JoinPath(g->dataDirectory, "vertex-compressed-offset");
     FILE* f = fopen(vertexOffsetFn, "rb");
     assert(f);
     free(vertexOffsetFn);
 
-    vertexOffset buffer;
+    struct __attribute__((__packed__)) {
+        uint32_t startVertexID;
+        uint32_t numOfPacked;
+        uint64_t start;
+        uint64_t len;
+    } buffer;
+
+    uint64_t edgesAccumulator = 0;
     OffsetV* preOff = NULL;
     int k = 0;
     for (int n = fread(&buffer, sizeof(buffer), 1, f); n; n = fread(&buffer, sizeof(buffer), 1, f)) {
         OffsetV* off = calloc(1, sizeof(OffsetV));
         assert(off);
         off->length = buffer.len;
+        off->edgeWeightOffset = edgesAccumulator;
         off->offset = buffer.start;
         off->startVertexID = buffer.startVertexID;
         off->endVertexID = g->Vertices - 1;
@@ -921,8 +925,9 @@ extern inline VertexStreamer* graph_NewVertexStreamer(Graph* g, Vector* inDegree
         preOff = off;
         off->numOfPacked = buffer.numOfPacked;
         off->offsetID = k;
-        offsetVQueue_Enqueue(streamer->offsets, off);
+        offsetVQueue_Enqueue(&streamer->offsets, off);
         k++;
+        edgesAccumulator += buffer.numOfPacked * g->SizeOfEdgeWeight;
     }
     fclose(f);
 
@@ -936,16 +941,30 @@ extern inline VertexStreamer* graph_NewVertexStreamer(Graph* g, Vector* inDegree
     streamer->bufferInHeap = memalign(config.PAGESIZE, config.IOSIZE * threads);
     assert(streamer->bufferInHeap);
 
+    if (g->SizeOfEdgeWeight) {
+        char* weightFileFn = util_JoinPath(g->dataDirectory, "vertex-centric-edge-weight");
+        streamer->edgeWeightFd = open(weightFileFn, O_RDONLY, 0);
+        assert(streamer->edgeWeightFd != -1);
+        streamer->edgeWeight = mmap(NULL, g->Edges * g->SizeOfEdgeWeight * 2, PROT_READ, MAP_PRIVATE, streamer->edgeWeightFd, 0);
+        assert(streamer->edgeWeight != MAP_FAILED);
+        free(weightFileFn);
+    } else {
+        streamer->edgeWeight = NULL;
+    }
+
     return streamer;
 }
 
 extern inline void streamer_FreeVertexStreamer(VertexStreamer* streamer) {
     free(streamer->threadList);
     pthread_mutex_destroy(&streamer->lock);
-    offsetVQueue_Free(streamer->offsets);
-    free(streamer->offsets);
+    offsetVQueue_Free(&streamer->offsets);
     close(streamer->fd);
     free(streamer->bufferInHeap);
+    if (streamer->edgeWeight) {
+        munmap(streamer->edgeWeight, streamer->g->Edges * streamer->g->SizeOfEdgeWeight * 2);
+        close(streamer->edgeWeightFd);
+    }
 }
 
 typedef struct {
@@ -953,16 +972,16 @@ typedef struct {
     VertexStreamer* streamer;
     void* channel;  // user defined channel
     bool (*scheduler)(const OffsetV* off, void* channel);
-    void (*fv)(uint32_t vertex, CircularQueue* edgeQueue, int inEdgesLen, int outEdgesLen, void* channel);
+    void (*fv)(uint32_t vertex, uint32_t* vertexList, int inEdgesLen, int outEdgesLen, const void* edgeWeightList, void* channel);
 } VertexStreamerGridArgs;
 
 void* forEachVertexShard(void*);
 
 extern inline void streamer_ForVertexShard(VertexStreamer* restrict streamer,
                                            bool scheduler(const OffsetV* off, void* channel),
-                                           void (*fv)(uint32_t vertex, CircularQueue* edgeQueue, int inEdgesLen, int outEdgesLen, void* channel),
+                                           void (*fv)(uint32_t vertex, uint32_t* vertexList, int inEdgesLen, int outEdgesLen, const void* edgeWeightList, void* channel),
                                            void* channel) {
-    offsetVQueue_StartRead(streamer->offsets);
+    offsetVQueue_StartRead(&streamer->offsets);
     VertexStreamerGridArgs* channelSenderList = calloc(streamer->threads, sizeof(VertexStreamerGridArgs));
     for (int i = 0; i < streamer->threads; i++) {
         VertexStreamerGridArgs* channelSender = channelSenderList + i;
@@ -988,7 +1007,7 @@ void* forEachVertexShard(void* receiver) {
 
     OffsetV* off = NULL;
     pthread_mutex_lock(&streamer->lock);
-    off = offsetVQueue_Read(streamer->offsets);
+    off = offsetVQueue_Read(&streamer->offsets);
     pthread_mutex_unlock(&streamer->lock);
 
     while (off) {
@@ -997,12 +1016,14 @@ void* forEachVertexShard(void* receiver) {
             if (n > 0) {
                 // unpacked data
                 uint32_t v = (uint32_t)off->startVertexID;
-                uint32_t inEdges = vector_GetUint32(streamer->inDegree, v);
-                uint32_t outEdges = vector_GetUint32(streamer->outDegree, v);
+                int inEdges = (int)vector_GetUint32(streamer->inDegree, v);
+                int outEdges = (int)vector_GetUint32(streamer->outDegree, v);
                 uint32_t decoded[256];
                 uint32_t delta = 0;
                 uint64_t* compressedData = buffer;
                 circularQueue_Reset(q);
+
+                void* edgeWeightList = streamer->edgeWeight + off->edgeWeightOffset;
 
                 for (uint32_t m = off->numOfPacked; m > 0;) {
                     int unpacked = Simple8bDecode(decoded, *compressedData);
@@ -1015,9 +1036,25 @@ void* forEachVertexShard(void* receiver) {
                     }
                     // consumer
                     while (q->len >= inEdges + outEdges) {
-                        int newQLen = q->len - inEdges - outEdges;
-                        args->fv(v, q, inEdges, outEdges, args->channel);
-                        circularQueue_DecreaseLen(q, newQLen);
+                        uint32_t* vertexList = NULL;
+                        bool needFree = false;
+                        if (q->head + inEdges + outEdges < q->cap) {
+                            vertexList = q->list + q->head;
+                            circularQueue_DecreaseLen(q, q->len - inEdges - outEdges);
+                        } else {
+                            vertexList = malloc(sizeof(uint32_t) * (inEdges + outEdges));
+                            needFree = true;
+                            for (int i = 0; i < inEdges + outEdges; i++) {
+                                vertexList[i] = circularQueue_DeQueue(q);
+                            }
+                        }
+
+                        args->fv(v, vertexList, inEdges, outEdges, edgeWeightList, args->channel);
+                        edgeWeightList += (inEdges + outEdges) * streamer->g->SizeOfEdgeWeight;
+
+                        if (needFree) {
+                            free(vertexList);
+                        }
 
                         // consumer next
                         v++;
@@ -1030,7 +1067,7 @@ void* forEachVertexShard(void* receiver) {
         }
 
         pthread_mutex_lock(&streamer->lock);
-        off = offsetVQueue_Read(streamer->offsets);
+        off = offsetVQueue_Read(&streamer->offsets);
         pthread_mutex_unlock(&streamer->lock);
     }
 

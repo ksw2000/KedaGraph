@@ -8,6 +8,7 @@
 
 #include "../config/config.h"
 #include "../graph/graph.h"
+#include "../graph/offset.h"
 #include "../time/time.h"
 #include "../util/circularQueue.h"
 #include "../util/util.h"
@@ -19,11 +20,11 @@ int sortInIncreasingOrder(const void* a, const void* b) {
 
 struct generateEdgeListForShardPChannel {
     uint32_t p;
-    Vector* degreeOffset;
-    void* output;
     size_t sizeOfEdgeWeight;
+    void* output;
     uint32_t begin;
-    Orient orientation;
+    Vector* degreeOffset;
+    const char* mode;  // "inEdges" / "outEdges"
 };
 
 bool schedulerForShardP(const Offset* off, void* channel) {
@@ -32,9 +33,8 @@ bool schedulerForShardP(const Offset* off, void* channel) {
 }
 
 static inline void fe(const WeightedEdge* restrict eList, int eLen, void* channel) {
-    // edgeList[degreeOffset[u - begin]++] = (uint64_t)v;
     struct generateEdgeListForShardPChannel* ch = channel;
-    if (ch->orientation == DestinationOrient) {
+    if (!strcmp(ch->mode, "inEdges")) {
         for (int i = 0; i < eLen; i++) {
             const WeightedEdge e = eList[i];
             uint32_t index = vector_GetUint32(ch->degreeOffset, e.V - ch->begin);
@@ -42,7 +42,7 @@ static inline void fe(const WeightedEdge* restrict eList, int eLen, void* channe
             // copy vertex
             memcpy(ch->output + index, &e.U, sizeof(uint32_t));
             // copy edge weight
-            memcpy(ch->output + index + sizeof(uint32_t), &e.W, ch->sizeOfEdgeWeight);
+            memcpy(ch->output + index + sizeof(uint32_t), e.W, ch->sizeOfEdgeWeight);
             vector_AtomicAddUint32(ch->degreeOffset, e.V - ch->begin, 1);
         }
     } else {
@@ -53,7 +53,7 @@ static inline void fe(const WeightedEdge* restrict eList, int eLen, void* channe
             // copy vertex
             memcpy(ch->output + index, &e.V, sizeof(uint32_t));
             // copy edge weight
-            memcpy(ch->output + index + sizeof(uint32_t), &e.W, ch->sizeOfEdgeWeight);
+            memcpy(ch->output + index + sizeof(uint32_t), e.W, ch->sizeOfEdgeWeight);
             vector_AtomicAddUint32(ch->degreeOffset, e.U - ch->begin, 1);
         }
     }
@@ -64,12 +64,12 @@ void generateEdgeListForShardP(const Offset* off, const void* compressedEdgeList
     simple8bDecodeWeightedEdgeStream((uint64_t*)compressedEdgeList, compressedEdgeLen >> 3, edgeWeightList, ch->sizeOfEdgeWeight, fe, channel);
 }
 
-// 做法是建立 inEdges-p
-// 每個 element 由 另一個頂點和 邊的權重組合而成
-void generateEdgeList(const Vector* degree, const char* input, int threads, size_t edgeWeightUnit, const char* mode) {
+// create inEdges-P consists of consecutive 4+sizeOfEdgeWeight bytes
+// the first 4 bytes is vertexID and the remain bytes stores the corresponding weight
+// there are 2 kinds of mode, "inEdges" and "outEdges"
+void generateEdgeList(const Vector* degree, const char* input, int threads, size_t sizeOfEdgeWeight, const char* mode) {
     Graph* g = NewGraph(input, Compress_Simple8b2);
-    Orient orientation = !strcmp(mode, "inEdges") ? DestinationOrient : SourceOrient;
-    GridStreamer* streamer = streamer_NewGridStreamer(g, orientation, threads);
+    GridStreamer* streamer = streamer_NewGridStreamer(g, !strcmp(mode, "inEdges") ? DestinationOrient : SourceOrient, threads);
     struct generateEdgeListForShardPChannel ch;
     for (uint32_t p = 0; p < g->Partitions; p++) {
         // get the begin vertexID & end vertexID of the partition `p`
@@ -90,7 +90,7 @@ void generateEdgeList(const Vector* degree, const char* input, int threads, size
         ch.output = calloc(edges, sizeof(uint32_t) + g->SizeOfEdgeWeight);
         ch.sizeOfEdgeWeight = g->SizeOfEdgeWeight;
         ch.begin = begin;
-        ch.orientation = orientation;
+        ch.mode = mode;
 
         streamer_ForEachGrid(streamer, schedulerForShardP, generateEdgeListForShardP, &ch);
 
@@ -164,16 +164,14 @@ static inline void freeStack(struct stack* s) {
     free(s->list);
 }
 
-struct bufferOffset {
+struct __attribute__((__packed__)) bufferOffset {
     uint32_t startVertexID;
     uint32_t numOfPacked;
     uint64_t start;
     uint64_t len;
 };
 
-// Notice: If there are a vertex whose (inEdges+outEdges)*4 is over then config.IOSIZE,
-// mergeEdgeList() cannot work.
-void mergeEdgeList(const Vector* restrict inDegree, const Vector* restrict outDegree, const char* input, uint32_t vertices, uint32_t partitions, size_t edgeWeightUnit, bool align) {
+void mergeEdgeList(const Vector* restrict inDegree, const Vector* restrict outDegree, const char* input, uint32_t vertices, uint32_t partitions, size_t sizeOfEdgeWeight, bool align) {
     char* outFn = util_JoinPath(input, "vertex-compressed");
     int out = open(outFn, O_RDWR | O_CREAT, 0666);
     if (out == -1) {
@@ -214,10 +212,15 @@ void mergeEdgeList(const Vector* restrict inDegree, const Vector* restrict outDe
     int processed = 0;
     uint64_t delta = 0;
 
-    for (uint32_t p = 0; p < partitions; p++) {
-        uint32_t decodedDeltaIn = 0;
-        uint32_t decodedDeltaOut = 0;
+    FILE* outputWeight = NULL;
+    if (sizeOfEdgeWeight > 0) {
+        char* outputWeightFn = util_JoinPath(input, "vertex-centric-edge-weight");
+        outputWeight = fopen(outputWeightFn, "wb");
+        assert(outputWeight);
+        free(outputWeightFn);
+    }
 
+    for (uint32_t p = 0; p < partitions; p++) {
         // STEP1: Read outEdges and inEdges from disk
         sprintf(outEdgeFn, "outEdges-%u", p);
         char* outEdgeFilename = util_JoinPath(input, outEdgeFn);
@@ -248,11 +251,19 @@ void mergeEdgeList(const Vector* restrict inDegree, const Vector* restrict outDe
             int outEdges = vector_GetUint32(outDegree, nowProcessing);
             for (int i = 0; i < inEdges; i++) {
                 circularQueue_EnQueue(inWQ, *(uint32_t*)(inEdgesAddress + inEdgesAddressIndex));
-                inEdgesAddressIndex += sizeof(uint32_t) + edgeWeightUnit;
+                inEdgesAddressIndex += sizeof(uint32_t);
+                if (sizeOfEdgeWeight) {
+                    fwrite(inEdgesAddress + inEdgesAddressIndex, sizeOfEdgeWeight, 1, outputWeight);
+                }
+                inEdgesAddressIndex += sizeOfEdgeWeight;
             }
             for (int i = 0; i < outEdges; i++) {
                 circularQueue_EnQueue(outWQ, *(uint32_t*)(outEdgesAddress + outEdgesAddressIndex));
-                outEdgesAddressIndex += sizeof(uint32_t) + edgeWeightUnit;
+                outEdgesAddressIndex += sizeof(uint32_t);
+                if (sizeOfEdgeWeight) {
+                    fwrite(outEdgesAddress + outEdgesAddressIndex, sizeOfEdgeWeight, 1, outputWeight);
+                }
+                outEdgesAddressIndex += sizeOfEdgeWeight;
             }
             // If the waitingQueue is largeEnough for next step encoding and writing
             while (inEdges <= inWQ->len && outEdges <= outWQ->len) {
@@ -295,14 +306,14 @@ void mergeEdgeList(const Vector* restrict inDegree, const Vector* restrict outDe
                 }
 
                 uint64_t tmp;
-                for (int i = 0; i < vector_GetUint32(inDegree, nowProcessing); i++) {
+                for (uint32_t i = 0; i < vector_GetUint32(inDegree, nowProcessing); i++) {
                     tmp = (uint64_t)circularQueue_DeQueue(inWQ);
                     push(waitingCompression, delta ^ tmp);
                     delta = tmp;
                     processed++;
                 }
 
-                for (int i = 0; i < vector_GetUint32(outDegree, nowProcessing); i++) {
+                for (uint32_t i = 0; i < vector_GetUint32(outDegree, nowProcessing); i++) {
                     tmp = (uint64_t)circularQueue_DeQueue(outWQ);
                     push(waitingCompression, delta ^ tmp);
                     delta = tmp;
@@ -348,18 +359,22 @@ void mergeEdgeList(const Vector* restrict inDegree, const Vector* restrict outDe
     free(writeBuffer);
     close(out);
     close(outOffsetFd);
+
+    if (outputWeight) {
+        fclose(outputWeight);
+    }
 }
 
 int main() {
     const char* input = "/home/inhpc/Documents/data/cgraph/LiveJournal_with_weight_p4";
     const uint32_t vertices = 4847571;
     const uint32_t partitions = 4;
-    const size_t edgeWeightUnit = 4;
+    const size_t sizeOfEdgeWeight = 4;
 
     // const char* input = "/home/inhpc/Documents/data/Twitter2010_cgraph_p48/";
     // const uint32_t vertices = 41652230;
     // const uint32_t partitions = 48;
-    // const size_t edgeWeightUnit = 0;
+    // const size_t sizeOfEdgeWeight = 0;
 
     Vector* inDegree = NewVector("", true, vertices, sizeof(uint32_t));
     char* inDegreeMappingFn = util_JoinPath(input, "in-degree.vector4");
@@ -371,11 +386,11 @@ int main() {
     vector_MMapFileToMemory(outDegree, outDegreeMappingFn);
     free(outDegreeMappingFn);
 
-    generateEdgeList(inDegree, input, 8, edgeWeightUnit, "inEdges");
+    generateEdgeList(inDegree, input, 8, sizeOfEdgeWeight, "inEdges");
     printf("generateEdgeList inEdges: done\n");
-    generateEdgeList(outDegree, input, 8, edgeWeightUnit, "outEdges");
+    generateEdgeList(outDegree, input, 8, sizeOfEdgeWeight, "outEdges");
     printf("generateEdgeList outEdges: done\n");
-    mergeEdgeList(inDegree, outDegree, input, vertices, partitions, edgeWeightUnit, true);
+    mergeEdgeList(inDegree, outDegree, input, vertices, partitions, sizeOfEdgeWeight, true);
 
     vector_Close(inDegree);
     free(inDegree);
