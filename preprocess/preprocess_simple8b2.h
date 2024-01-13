@@ -10,9 +10,9 @@
 #include <string.h>
 #include <unistd.h>  // read() write() pread()
 
-#include "../config/config.h"
-#include "../simple8b/encoding.h"
-#include "../util/util.h"
+#include "../core/config.h"
+#include "../core/simple8b.h"
+#include "../core/util.h"
 
 struct offsetRecorder {
     uint32_t mainAxis;
@@ -44,20 +44,20 @@ extern inline void mergeBySimple8b(const char* folder /*end with slash*/, uint32
         .buffer = calloc(config.IOSIZE / sizeof(uint64_t), sizeof(uint64_t)),
     };
 
-    char* outputFn = util_JoinPath(folder, !strcmp(mode, "row") ? "row-simple8b" : "col-simple8b");
+    char* outputFn = util_join_path(folder, !strcmp(mode, "row") ? "row-simple8b" : "col-simple8b");
     int output = open(outputFn, O_RDWR | O_CREAT, 0666);
     assert(output != -1);
     free(outputFn);
 
     FILE* outputWeight = NULL;
     if (sizeOfEdgeWeight > 0) {
-        char* outputWeightFn = util_JoinPath(folder, !strcmp(mode, "row") ? "row-weight" : "col-weight");
+        char* outputWeightFn = util_join_path(folder, !strcmp(mode, "row") ? "row-weight" : "col-weight");
         outputWeight = fopen(outputWeightFn, "wb");
         assert(outputWeight);
         free(outputWeightFn);
     }
 
-    char* offsetFilename = util_JoinPath(folder, !strcmp(mode, "row") ? "row-offset-simple8b" : "col-offset-simple8b");
+    char* offsetFilename = util_join_path(folder, !strcmp(mode, "row") ? "row-offset-simple8b" : "col-offset-simple8b");
     FILE* offsetFile = fopen(offsetFilename, "wb");
     assert(offsetFile);
     free(offsetFilename);
@@ -85,7 +85,7 @@ extern inline void mergeBySimple8b(const char* folder /*end with slash*/, uint32
                 sprintf(readBlock, "block-%u-%u", j, i);
             }
 
-            char* blockReaderFn = util_JoinPath(folder, readBlock);
+            char* blockReaderFn = util_join_path(folder, readBlock);
             int blockReader = open(blockReaderFn, O_RDONLY);
             assert(blockReader != -1);
             free(blockReaderFn);
@@ -111,7 +111,7 @@ extern inline void mergeBySimple8b(const char* folder /*end with slash*/, uint32
             packedV = 0;
             size_t edgeSize = sizeOfEdgeWeight + 8;
 
-            int n = read(blockReader, readBuffer, size);
+            uint64_t n = read(blockReader, readBuffer, size);
             if (n == size) {
                 qsort(readBuffer, n / edgeSize, edgeSize, sortingEdgeU);
                 // n is the number of vertices
@@ -142,10 +142,10 @@ extern inline void mergeBySimple8b(const char* folder /*end with slash*/, uint32
 
                 // write edgeWeight to the file
                 if (sizeOfEdgeWeight) {
-                    void* edgeWeightBuffer = malloc(sizeOfEdgeWeight);
+                    // void* edgeWeightBuffer = malloc(sizeOfEdgeWeight);
                     for (int x = 0; x < edges; x++) {
-                        memcpy(edgeWeightBuffer, readBuffer + x * edgeSize + 8, sizeOfEdgeWeight);
-                        fwrite(edgeWeightBuffer, sizeOfEdgeWeight, 1, outputWeight);
+                        // memcpy(edgeWeightBuffer, readBuffer + x * edgeSize + 8, sizeOfEdgeWeight);
+                        fwrite(readBuffer + x * edgeSize + 8, sizeOfEdgeWeight, 1, outputWeight);
                     }
                 }
 
@@ -154,13 +154,13 @@ extern inline void mergeBySimple8b(const char* folder /*end with slash*/, uint32
                 while (encodingBufferVLen + encodingBufferULen < edges * 2) {
                     if (packedU <= packedV) {
                         // encode for u
-                        int l = Simple8bEncode(encodingBufferU + encodingBufferULen, edges - encodingBufferULen, writeBuffer.buffer + writeBuffer.len);
+                        int l = simple8b_encode(encodingBufferU + encodingBufferULen, edges - encodingBufferULen, writeBuffer.buffer + writeBuffer.len);
                         encodingBufferULen += l;
                         packedU += l;
                         recorder.edges = packedU;
                     } else {
                         // encode for v
-                        int l = Simple8bEncode(encodingBufferV + encodingBufferVLen, edges - encodingBufferVLen, writeBuffer.buffer + writeBuffer.len);
+                        int l = simple8b_encode(encodingBufferV + encodingBufferVLen, edges - encodingBufferVLen, writeBuffer.buffer + writeBuffer.len);
                         encodingBufferVLen += l;
                         packedV += l;
                     }
