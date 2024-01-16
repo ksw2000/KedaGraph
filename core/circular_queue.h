@@ -4,16 +4,16 @@
 #include <stdint.h>
 #include <stdlib.h>
 
-typedef struct circularWaitingQueue {
+typedef struct circular_queue {
     uint32_t* list;
     int cap;
     int head;
     int len;
-} CircularQueue;
+} circular_queue_t;
 
-CircularQueue* NewCircularQueue(int initialCap);
-void circularQueue_Reset(CircularQueue* restrict q);
-void circularQueue_EnQueue(CircularQueue* restrict q, uint32_t el) ;
-uint32_t circularQueue_DeQueue(CircularQueue* restrict q);
-void circularQueue_DecreaseLen(CircularQueue* restrict q, int newLen);
-void circularQueue_Free(CircularQueue* q) ;
+void circular_queue_init(circular_queue_t* restrict q, int initialCap);
+void circular_queue_reset(circular_queue_t* restrict q);
+void circular_queue_en(circular_queue_t* restrict q, uint32_t el);
+uint32_t circular_queue_de(circular_queue_t* restrict q);
+void circular_queue_decrease_len(circular_queue_t* restrict q, int newLen);
+void circular_queue_destroy(circular_queue_t* q);

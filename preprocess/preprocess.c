@@ -18,8 +18,8 @@
 typedef struct {
     int fd;
     void* buffer;
-    Vector* inDegree;
-    Vector* outDegree;
+    vector_t* inDegree;
+    vector_t* outDegree;
     pthread_mutex_t* readLock;
     // [4 bytes src of edge] + [4 bytes dest of edge] + [n bytes weight of edge]
     size_t edgeSize;
@@ -42,8 +42,8 @@ void* countDegreeRoutine(void* args) {
         for (int i = 0; i < n; i += edgeSize) {
             uint32_t u = *(uint32_t*)(buffer + i);
             uint32_t v = *(uint32_t*)(buffer + i + 4);
-            vector_atomicAddUint32(channel->outDegree, u, 1);
-            vector_atomicAddUint32(channel->inDegree, v, 1);
+            vector_atomic_add_uint32(channel->outDegree, u, 1);
+            vector_atomic_add_uint32(channel->inDegree, v, 1);
         }
 
         pthread_mutex_lock(channel->readLock);
@@ -81,9 +81,9 @@ static inline uint32_t* renumber(const char* input, const char* output, uint32_t
     char* inDegreeVectorFn = util_join_path(output, "in-degree.vector4");
     char* outDegreeVectorFn = util_join_path(output, "out-degree.vector4");
 
-    Vector inDegree;
+    vector_t inDegree;
     vector_init(&inDegree, inDegreeVectorFn, true, vertices, sizeof(uint32_t));
-    Vector outDegree;
+    vector_t outDegree;
     vector_init(&outDegree, outDegreeVectorFn, true, vertices, sizeof(uint32_t));
 
     free(inDegreeVectorFn);
@@ -135,8 +135,8 @@ static inline uint32_t* renumber(const char* input, const char* output, uint32_t
 
     for (uint32_t i = 0; i < vertices; i++) {
         labelWithDegree[i].label = i;
-        labelWithDegree[i].inDegree = vector_getUint32(&inDegree, i);
-        labelWithDegree[i].outDegree = vector_getUint32(&outDegree, i);
+        labelWithDegree[i].inDegree = vector_get_uint32(&inDegree, i);
+        labelWithDegree[i].outDegree = vector_get_uint32(&outDegree, i);
     }
 
     if (!dryRun) {
@@ -145,12 +145,12 @@ static inline uint32_t* renumber(const char* input, const char* output, uint32_t
 
     // map outDegree & inDegree
     for (uint32_t i = 0; i < vertices; i++) {
-        vector_setUint32(&outDegree, i, labelWithDegree[i].outDegree);
-        vector_setUint32(&inDegree, i, labelWithDegree[i].inDegree);
+        vector_set_uint32(&outDegree, i, labelWithDegree[i].outDegree);
+        vector_set_uint32(&inDegree, i, labelWithDegree[i].inDegree);
     }
 
-    vector_inMemoryToMMapFile(&outDegree);
-    vector_inMemoryToMMapFile(&inDegree);
+    vector_in_mem_to_mmap(&outDegree);
+    vector_in_mem_to_mmap(&inDegree);
 
     vector_destroy(&outDegree);
     vector_destroy(&inDegree);

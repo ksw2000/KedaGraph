@@ -31,16 +31,18 @@ typedef struct graph_t {
     size_t SizeOfEdgeWeight;
     char* dataDirectory;
     compression_scheme_t compressScheme;
-} Graph;
+} graph_t;
 
 typedef enum orientation {
     SourceOrient,
     DestinationOrient,
 } orientation_t;
 
-void graph_init(Graph* restrict g, const char* restrict dir, compression_scheme_t compressScheme);
-void graph_destroy(Graph* restrict g);
-uint32_t graph_GetPartitionID(const Graph* restrict g, uint32_t vertexID);
+void graph_init(graph_t* restrict g, const char* restrict dir, compression_scheme_t compressScheme);
+void graph_destroy(graph_t* restrict g);
+uint32_t graph_get_partition_id(const graph_t* restrict g, uint32_t vertexID);
+void graph_get_indegree(const graph_t* restrict g, vector_t* restrict indegree);
+void graph_get_outdegree(const graph_t* restrict g, vector_t* restrict outdegree);
 
 // -------------------------------- OFFSET -------------------------------
 // offset for strategy1 & strategy2
@@ -54,7 +56,7 @@ typedef struct offset {
     int offsetID;
     int priority;
     void* cached;
-} Offset;
+} offset_t;
 
 // offset for strategy3
 typedef struct offsetV {
@@ -73,7 +75,7 @@ typedef struct grid_streamer_t {
     stack_t offsets;
     int offsetsReadAt;
     int fd;
-    const Graph* g;
+    const graph_t* g;
     int threads;
     pthread_t* threadList;
     void* bufferInHeap;
@@ -83,19 +85,19 @@ typedef struct grid_streamer_t {
 } grid_streamer_t;
 
 void grid_streamer_init(grid_streamer_t* restrict streamer,
-                        const Graph* g,
+                        const graph_t* g,
                         orientation_t orientation,
                         int threads);
 void grid_streamer_destroy(grid_streamer_t* restrict streamer);
 void grid_streamer_foreach(grid_streamer_t* streamer,
-                           bool scheduler(const Offset* off, void* channel),
-                           void fg(const Offset* off, const void* compressedEdgeList, int compressedEdgeLen, const void* edgeWeightList, void* channel),
+                           bool scheduler(const offset_t* off, void* channel),
+                           void fg(const offset_t* off, const void* compressedEdgeList, int compressedEdgeLen, const void* edgeWeightList, void* channel),
                            void* channel);
 
 // ------------------------------ STRATEGY2 ------------------------------
 typedef int8_t offsetStateFlag;
 typedef struct advanced_streamer_t {
-    Graph* g;
+    graph_t* g;
     pthread_mutex_t lock;
     stack_t offsets;
     int offsetsReadAt;
@@ -111,20 +113,20 @@ typedef struct advanced_streamer_t {
 } advanced_streamer_t;
 
 void advanced_streamer_init(advanced_streamer_t* restrict streamer,
-                            Graph* g,
+                            graph_t* g,
                             orientation_t orientation,
                             int threads,
                             uint64_t cacheMemory);
 void advanced_streamer_destroy(advanced_streamer_t* restrict streamer);
 void advanced_streamer_foreach_primary(advanced_streamer_t* restrict streamer,
-                                       bool scheduler(const Offset* off, void* channel),
-                                       void forEachGrid(const Offset* off, const void* edgeList, int edgeListLen, void* channel),
-                                       void forEachGridCanIntraPropagation(const Offset* off, const void* edgeList, int edgeListLen, void* channel),
+                                       bool scheduler(const offset_t* off, void* channel),
+                                       void forEachGrid(const offset_t* off, const void* edgeList, int edgeListLen, void* channel),
+                                       void forEachGridCanIntraPropagation(const offset_t* off, const void* edgeList, int edgeListLen, void* channel),
                                        void afterProcessingAShard(uint32_t vertexIDBegin, uint32_t vertexIDEnd, void* channel),
                                        void* channel);
 void advanced_streamer_foreach_secondary(advanced_streamer_t* restrict streamer,
-                                         bool scheduler(const Offset* off, void* channel),
-                                         void forEachGrid(const Offset* off, const void* edgeList, int edgeListLen, void* channel),
+                                         bool scheduler(const offset_t* off, void* channel),
+                                         void forEachGrid(const offset_t* off, const void* edgeList, int edgeListLen, void* channel),
                                          void* channel);
 
 // ------------------------------ STRATEGY3 ------------------------------
@@ -132,9 +134,9 @@ typedef struct vertex_streamer_t {
     stack_t offsets;
     int offsetsReadAt;
     int fd;
-    const Graph* g;
-    Vector* inDegree;
-    Vector* outDegree;
+    const graph_t* g;
+    vector_t* inDegree;
+    vector_t* outDegree;
     pthread_mutex_t lock;
     int threads;
     pthread_t* threadList;
@@ -144,7 +146,7 @@ typedef struct vertex_streamer_t {
     void* edgeWeight;
 } vertex_streamer_t;
 
-void vertex_streamer_init(vertex_streamer_t* streamer, Graph* g, Vector* inDegree, Vector* outDegree, int threads);
+void vertex_streamer_init(vertex_streamer_t* streamer, graph_t* g, vector_t* inDegree, vector_t* outDegree, int threads);
 void vertex_streamer_destroy(vertex_streamer_t* streamer);
 void vertex_streamer_foreach(vertex_streamer_t* restrict streamer,
                              bool scheduler(const OffsetV* off, void* channel),

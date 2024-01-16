@@ -34,7 +34,7 @@
 //     ├── out-degree.vector4       // corresponding to new vertexID
 //     └── meta
 
-extern inline void graph_init(Graph* restrict g, const char* restrict dir, compression_scheme_t compressScheme) {
+extern inline void graph_init(graph_t* restrict g, const char* restrict dir, compression_scheme_t compressScheme) {
     size_t sizeOfEdgeWeight;
     uint32_t vertices, partitions;
     uint64_t edges;
@@ -65,15 +65,29 @@ extern inline void graph_init(Graph* restrict g, const char* restrict dir, compr
     return;
 }
 
-extern inline void graph_destroy(Graph* restrict g) {
+extern inline void graph_destroy(graph_t* restrict g) {
     free(g->dataDirectory);
 }
 
-extern inline uint32_t graph_GetPartitionID(const Graph* restrict g, uint32_t vertexID) {
+extern inline uint32_t graph_get_partition_id(const graph_t* restrict g, uint32_t vertexID) {
     return util_get_partition_id(g->Vertices, g->Partitions, vertexID);
 }
 
-static inline void getOffsetSimple8b2(stack_t* stack, const Graph* restrict g, orientation_t orientation) {
+extern inline void graph_get_indegree(const graph_t* restrict g, vector_t* restrict indegree) {
+    vector_init(indegree, "", true, g->Vertices, sizeof(uint32_t));
+    char* inDegreeFn = util_join_path(g->dataDirectory, "in-degree.vector4");
+    vector_mmap_file_to_mem(indegree, inDegreeFn);
+    free(inDegreeFn);
+}
+
+extern inline void graph_get_outdegree(const graph_t* restrict g, vector_t* restrict outdegree) {
+    vector_init(outdegree, "", true, g->Vertices, sizeof(uint32_t));
+    char* outDegreeFn = util_join_path(g->dataDirectory, "out-degree.vector4");
+    vector_mmap_file_to_mem(outdegree, outDegreeFn);
+    free(outDegreeFn);
+}
+
+static inline void getOffsetSimple8b2(stack_t* stack, const graph_t* restrict g, orientation_t orientation) {
     char* input = util_join_path(g->dataDirectory, orientation == DestinationOrient ? "col-offset-simple8b" : "row-offset-simple8b");
     FILE* f = fopen(input, "rb");
     assert(f);
@@ -86,13 +100,13 @@ static inline void getOffsetSimple8b2(stack_t* stack, const Graph* restrict g, o
         uint64_t edges;
     } buffer;
 
-    stack_init(stack, 256, sizeof(Offset));
+    stack_init(stack, 256, sizeof(offset_t));
 
     int k = 0;
     uint64_t offsetAccumulator = 0;
     uint64_t edgesAccumulator = 0;
 
-    Offset off;
+    offset_t off;
     for (int n = fread(&buffer, sizeof(buffer), 1, f); n; n = fread(&buffer, sizeof(buffer), 1, f)) {
         off.offset = offsetAccumulator;
         off.edgeWeightOffset = edgesAccumulator;
@@ -112,7 +126,7 @@ static inline void getOffsetSimple8b2(stack_t* stack, const Graph* restrict g, o
     fclose(f);
 }
 
-static inline int graph_openEdgesFile(const Graph* restrict g, orientation_t orientation) {
+static inline int graph_openEdgesFile(const graph_t* restrict g, orientation_t orientation) {
     char* input;
     if (g->compressScheme == Compress_None) {
         switch (orientation) {
@@ -176,14 +190,14 @@ const shardLevelStateFlag shardLevelState_afterProcessingFuncIsDone = -2;
 const shardLevelStateFlag shardLevelState_done = -3;
 
 extern inline void advanced_streamer_init(advanced_streamer_t* restrict streamer,
-                                          Graph* g,
+                                          graph_t* g,
                                           orientation_t orientation,
                                           int threads,
                                           uint64_t cacheMemory) {
     streamer->g = g;
 
     if (g->compressScheme == Compress_Simple8b2) {
-        stack_init(&streamer->offsets, 256, sizeof(Offset));
+        stack_init(&streamer->offsets, 256, sizeof(offset_t));
         getOffsetSimple8b2(&streamer->offsets, g, orientation);
     } else {
         printf("NOT SUPPORT\n");
@@ -205,7 +219,7 @@ extern inline void advanced_streamer_init(advanced_streamer_t* restrict streamer
 
     // compute the storage of secondary edges we real need
     for (int i = 0; i < streamer->offsets.len; i++) {
-        Offset* off = stack_read(&streamer->offsets, i);
+        offset_t* off = stack_read(&streamer->offsets, i);
         if (off->mainAxis <= off->crossAxis) {
             atMostCachedBytes += off->length;
         }
@@ -244,7 +258,7 @@ extern inline void advanced_streamer_init(advanced_streamer_t* restrict streamer
     if (streamer->intraPropagation) {
         // load mainAxis == crossAxis edges to cachedBlock
         for (int j = 0; j < streamer->offsets.len && i < cacheMemory; j++) {
-            Offset* off = stack_read(&streamer->offsets, j);
+            offset_t* off = stack_read(&streamer->offsets, j);
             if (off->mainAxis == off->crossAxis) {
                 int n = pread(streamer->fd, streamer->cachedBlock + i, off->length, off->offset);
                 assert(n == off->length);
@@ -255,7 +269,7 @@ extern inline void advanced_streamer_init(advanced_streamer_t* restrict streamer
 
         // load secondary edges to cachedBlock
         for (int j = 0; j < streamer->offsets.len && i < cacheMemory; j++) {
-            Offset* off = stack_read(&streamer->offsets, j);
+            offset_t* off = stack_read(&streamer->offsets, j);
             if (off->mainAxis < off->crossAxis) {
                 int n = pread(streamer->fd, streamer->cachedBlock + i, off->length, off->offset);
                 assert(n == off->length);
@@ -266,7 +280,7 @@ extern inline void advanced_streamer_init(advanced_streamer_t* restrict streamer
     } else {
         // load secondary edges to cachedBlock
         for (int j = 0; j < streamer->offsets.len && i < cacheMemory; j++) {
-            Offset* off = stack_read(&streamer->offsets, j);
+            offset_t* off = stack_read(&streamer->offsets, j);
             if (off->mainAxis <= off->crossAxis) {
                 int n = pread(streamer->fd, streamer->cachedBlock + i, off->length, off->offset);
                 assert(n == off->length);
@@ -293,17 +307,17 @@ typedef struct advance_grid_args_t {
     int tid;
     advanced_streamer_t* streamer;
     void* channel;  // user defined channel
-    bool (*scheduler)(const Offset* off, void* channel);
-    void (*forEachGrid)(const Offset* off, const void* edgeList, int edgeListLen, void* channel);
-    void (*forEachGridCanIntraPropagation)(const Offset* off, const void* edgeList, int edgeListLen, void* channel);
+    bool (*scheduler)(const offset_t* off, void* channel);
+    void (*forEachGrid)(const offset_t* off, const void* edgeList, int edgeListLen, void* channel);
+    void (*forEachGridCanIntraPropagation)(const offset_t* off, const void* edgeList, int edgeListLen, void* channel);
     void (*afterProcessingAShard)(uint32_t vertexIDBegin, uint32_t vertexIDEnd, void* channel);
 } advance_grid_args_t;
 
 // only support destination orientation
 extern inline void advanced_streamer_foreach_primary(advanced_streamer_t* restrict streamer,
-                                                     bool scheduler(const Offset* off, void* channel),
-                                                     void forEachGrid(const Offset* off, const void* edgeList, int edgeListLen, void* channel),
-                                                     void forEachGridCanIntraPropagation(const Offset* off, const void* edgeList, int edgeListLen, void* channel),
+                                                     bool scheduler(const offset_t* off, void* channel),
+                                                     void forEachGrid(const offset_t* off, const void* edgeList, int edgeListLen, void* channel),
+                                                     void forEachGridCanIntraPropagation(const offset_t* off, const void* edgeList, int edgeListLen, void* channel),
                                                      void afterProcessingAShard(uint32_t vertexIDBegin, uint32_t vertexIDEnd, void* channel),
                                                      void* channel) {
     for (uint32_t i = 0; i < streamer->g->Partitions; i++) {
@@ -311,7 +325,7 @@ extern inline void advanced_streamer_foreach_primary(advanced_streamer_t* restri
         streamer->offsetShardLevelUnDoneNumber2[i] = 0;
     }
     for (int i = 0; i < streamer->offsets.len; i++) {
-        Offset* off = stack_read(&streamer->offsets, i);
+        offset_t* off = stack_read(&streamer->offsets, i);
         streamer->offsetStates[i] = offsetState_waiting;
         streamer->offsetShardLevelUnDoneNumber[off->mainAxis]++;
         if (streamer->intraPropagation) {
@@ -352,8 +366,8 @@ extern inline void advanced_streamer_foreach_primary(advanced_streamer_t* restri
 }
 
 extern inline void advanced_streamer_foreach_secondary(advanced_streamer_t* restrict streamer,
-                                                       bool scheduler(const Offset* off, void* channel),
-                                                       void forEachGrid(const Offset* off, const void* edgeList, int edgeListLen, void* channel),
+                                                       bool scheduler(const offset_t* off, void* channel),
+                                                       void forEachGrid(const offset_t* off, const void* edgeList, int edgeListLen, void* channel),
                                                        void* channel) {
     streamer->offsetsReadAt = 0;
     advance_grid_args_t* channelSenderList = calloc(streamer->threads, sizeof(advance_grid_args_t));
@@ -388,7 +402,7 @@ extern inline void advanced_streamer_foreach_secondary(advanced_streamer_t* rest
 void* forEachPrimaryGrid(void* receiver) {
     advance_grid_args_t* args = receiver;
     advanced_streamer_t* streamer = args->streamer;
-    const Graph* g = args->streamer->g;
+    const graph_t* g = args->streamer->g;
     const stack_t* offsets = &streamer->offsets;
     offsetStateFlag* offsetStates = streamer->offsetStates;
     int* offsetShardLevelUnDoneNumber = streamer->offsetShardLevelUnDoneNumber;
@@ -411,7 +425,7 @@ void* forEachPrimaryGrid(void* receiver) {
                 break;
             } else if (offsetShardLevelUnDoneNumber[i] == shardLevelState_afterProcessingFuncIsDone) {
                 for (int j = 0; j < offsets->len; j++) {
-                    Offset* off = stack_read(offsets, j);
+                    offset_t* off = stack_read(offsets, j);
                     if (off->mainAxis == i && off->crossAxis == i) {
                         offsetStates[j] = offsetState_waitingIntraPropagation;
                     }
@@ -422,7 +436,7 @@ void* forEachPrimaryGrid(void* receiver) {
 
         for (int i = 0; i < offsets->len; i++) {
             if (offsetStates[i] == offsetState_waiting) {
-                Offset* off = stack_read(offsets, i);
+                offset_t* off = stack_read(offsets, i);
                 if (off->mainAxis <= off->crossAxis) {
                     // process the grid that cannot be used to compute future value
                     offID = i;
@@ -473,7 +487,7 @@ void* forEachPrimaryGrid(void* receiver) {
         }
 
         if (offID >= 0) {
-            Offset* off = stack_read(offsets, offID);
+            offset_t* off = stack_read(offsets, offID);
             // printf("do offset [%d][%d] (id=%d) (intra=%s)\n", off->mainAxis, off->crossAxis, off->offsetID, offIDisForIntraPropagation ? "true" : "false");
 
             if (!args->scheduler || args->scheduler(off, args->channel)) {
@@ -512,7 +526,7 @@ void* forEachSecondaryGrid(void* receiver) {
 
     void* buffer = streamer->bufferInHeap + config.IOSIZE * args->tid;
 
-    Offset* off = NULL;
+    offset_t* off = NULL;
     pthread_mutex_lock(&streamer->lock);
     if (streamer->offsetsReadAt < streamer->offsets.len) {
         off = stack_read(&streamer->offsets, streamer->offsetsReadAt);
@@ -555,7 +569,7 @@ void* forEachSecondaryGrid(void* receiver) {
 
 void* forEachGrid(void*);
 
-extern inline void grid_streamer_init(grid_streamer_t* restrict streamer, const Graph* g, orientation_t orientation, int threads) {
+extern inline void grid_streamer_init(grid_streamer_t* restrict streamer, const graph_t* g, orientation_t orientation, int threads) {
     streamer->g = g;
 
     switch (g->compressScheme) {
@@ -602,13 +616,13 @@ typedef struct grid_args_t {
     int tid;
     void* channel;
     grid_streamer_t* streamer;
-    bool (*scheduler)(const Offset* off, void* channel);
-    void (*fg)(const Offset* off, const void* compressedEdgeList, int compressedEdgeLen, const void* edgeWeightList, void* channel);
+    bool (*scheduler)(const offset_t* off, void* channel);
+    void (*fg)(const offset_t* off, const void* compressedEdgeList, int compressedEdgeLen, const void* edgeWeightList, void* channel);
 } grid_args_t;
 
 extern inline void grid_streamer_foreach(grid_streamer_t* streamer,
-                                         bool scheduler(const Offset* off, void* channel),
-                                         void fg(const Offset* off, const void* compressedEdgeList, int compressedEdgeLen, const void* edgeWeightList, void* channel),
+                                         bool scheduler(const offset_t* off, void* channel),
+                                         void fg(const offset_t* off, const void* compressedEdgeList, int compressedEdgeLen, const void* edgeWeightList, void* channel),
                                          void* channel) {
     streamer->offsetsReadAt = 0;
     grid_args_t* channelSenderList = calloc(streamer->threads, sizeof(grid_args_t));
@@ -646,7 +660,7 @@ void* forEachGrid(void* receiver) {
     grid_streamer_t* streamer = args->streamer;
     void* buffer = streamer->bufferInHeap + config.IOSIZE * args->tid;
 
-    Offset* off = NULL;
+    offset_t* off = NULL;
     pthread_mutex_lock(&streamer->lock);
     if (streamer->offsetsReadAt < streamer->offsets.len) {
         off = stack_read(&streamer->offsets, streamer->offsetsReadAt);
@@ -682,7 +696,7 @@ void* forEachGrid(void* receiver) {
 }
 
 // ------------------------------ STRATEGY3 ------------------------------
-extern inline void vertex_streamer_init(vertex_streamer_t* streamer, Graph* g, Vector* inDegree, Vector* outDegree, int threads) {
+extern inline void vertex_streamer_init(vertex_streamer_t* streamer, graph_t* g, vector_t* inDegree, vector_t* outDegree, int threads) {
     streamer->g = g;
     streamer->inDegree = inDegree;
     streamer->outDegree = outDegree;
@@ -794,7 +808,8 @@ void* forEachVertexShard(void* receiver) {
     VertexStreamerGridArgs* args = receiver;
     vertex_streamer_t* streamer = args->streamer;
     void* buffer = streamer->bufferInHeap + config.IOSIZE * args->tid;
-    CircularQueue* q = NewCircularQueue(1024);
+    circular_queue_t q;
+    circular_queue_init(&q, 1024);
 
     OffsetV* off = NULL;
     pthread_mutex_lock(&streamer->lock);
@@ -812,12 +827,12 @@ void* forEachVertexShard(void* receiver) {
             if (n > 0) {
                 // unpacked data
                 uint32_t v = (uint32_t)off->startVertexID;
-                int inEdges = (int)vector_getUint32(streamer->inDegree, v);
-                int outEdges = (int)vector_getUint32(streamer->outDegree, v);
+                int inEdges = (int)vector_get_uint32(streamer->inDegree, v);
+                int outEdges = (int)vector_get_uint32(streamer->outDegree, v);
                 uint32_t decoded[256];
                 uint32_t delta = 0;
                 uint64_t* compressedData = buffer;
-                circularQueue_Reset(q);
+                circular_queue_reset(&q);
 
                 void* edgeWeightList = streamer->edgeWeight + off->edgeWeightOffset;
 
@@ -828,20 +843,20 @@ void* forEachVertexShard(void* receiver) {
                     // producer
                     for (int j = 0; j < unpacked; j++) {
                         delta = delta ^ decoded[j];
-                        circularQueue_EnQueue(q, delta);
+                        circular_queue_en(&q, delta);
                     }
                     // consumer
-                    while (q->len >= inEdges + outEdges) {
+                    while (q.len >= inEdges + outEdges) {
                         uint32_t* vertexList = NULL;
                         bool needFree = false;
-                        if (q->head + inEdges + outEdges < q->cap) {
-                            vertexList = q->list + q->head;
-                            circularQueue_DecreaseLen(q, q->len - inEdges - outEdges);
+                        if (q.head + inEdges + outEdges < q.cap) {
+                            vertexList = q.list + q.head;
+                            circular_queue_decrease_len(&q, q.len - inEdges - outEdges);
                         } else {
                             vertexList = malloc(sizeof(uint32_t) * (inEdges + outEdges));
                             needFree = true;
                             for (int i = 0; i < inEdges + outEdges; i++) {
-                                vertexList[i] = circularQueue_DeQueue(q);
+                                vertexList[i] = circular_queue_de(&q);
                             }
                         }
 
@@ -855,8 +870,8 @@ void* forEachVertexShard(void* receiver) {
                         // consumer next
                         v++;
                         if (v > off->endVertexID) break;
-                        inEdges = vector_getUint32(streamer->inDegree, v);
-                        outEdges = vector_getUint32(streamer->outDegree, v);
+                        inEdges = vector_get_uint32(streamer->inDegree, v);
+                        outEdges = vector_get_uint32(streamer->outDegree, v);
                     }
                 }
             }
@@ -872,8 +887,7 @@ void* forEachVertexShard(void* receiver) {
         pthread_mutex_unlock(&streamer->lock);
     }
 
-    circularQueue_Free(q);
-    free(q);
+    circular_queue_destroy(&q);
 
     return NULL;
 }
