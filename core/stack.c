@@ -42,12 +42,3 @@ extern inline void* stack_read(const stack_t* restrict s, int index) {
 extern inline void stack_sort(stack_t* restrict s, __compar_fn_t cmp) {
     qsort(s->list, s->len, s->unit, cmp);
 }
-
-// static inline int sortByPriority_compare(const void* a, const void* b) {
-//     const offset_t* s = a;
-//     const offset_t* t = b;
-//     if (s->priority == t->priority) {
-//         return t->offsetID - s->offsetID;
-//     }
-//     return s->priority - t->priority;
-// }

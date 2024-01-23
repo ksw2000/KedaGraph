@@ -87,6 +87,20 @@ extern inline void graph_get_outdegree(const graph_t* restrict g, vector_t* rest
     free(outDegreeFn);
 }
 
+extern inline void graph_get_old_vertex_id_to_new_vertex_id(const graph_t* restrict g, vector_t* restrict otn) {
+    vector_init(otn, "", true, g->Vertices, sizeof(uint32_t));
+    char* fn = util_join_path(g->dataDirectory, "otn.vector4");
+    vector_mmap_file_to_mem(otn, fn);
+    free(fn);
+}
+
+extern inline void graph_get_new_vertex_id_to_old_vertex_id(const graph_t* restrict g, vector_t* restrict nto) {
+    vector_init(nto, "", true, g->Vertices, sizeof(uint32_t));
+    char* fn = util_join_path(g->dataDirectory, "nto.vector4");
+    vector_mmap_file_to_mem(nto, fn);
+    free(fn);
+}
+
 static inline void getOffsetSimple8b2(stack_t* stack, const graph_t* restrict g, orientation_t orientation) {
     char* input = util_join_path(g->dataDirectory, orientation == DestinationOrient ? "col-offset-simple8b" : "row-offset-simple8b");
     FILE* f = fopen(input, "rb");
@@ -612,6 +626,19 @@ extern inline void grid_streamer_destroy(grid_streamer_t* restrict streamer) {
     free(streamer->bufferInHeap);
 }
 
+static inline int sort_priority_compare(const void* a, const void* b) {
+    const offset_t* s = a;
+    const offset_t* t = b;
+    if (s->priority == t->priority) {
+        return s->offsetID - t->offsetID;
+    }
+    return t->priority - s->priority;
+}
+
+extern inline void grid_streamer_sort_offsets_by_priority(grid_streamer_t* restrict streamer) {
+    stack_sort(&streamer->offsets, sort_priority_compare);
+}
+
 typedef struct grid_args_t {
     int tid;
     void* channel;
@@ -893,8 +920,8 @@ void* forEachVertexShard(void* receiver) {
 }
 
 //  ------------------------------ USED FOR DECODING COMPRESSED STREAM ------------------------------
-void simple8bDecodeEdgeStream(const uint64_t* compressedEdgeList, int compressedEdgeListLen,
-                              void (*fe)(const edge_t* eList, int eLen, void* channel), void* channel) {
+int simple8bDecodeEdgeStream(const uint64_t* compressedEdgeList, int compressedEdgeListLen,
+                             int (*fe)(const edge_t* eList, int eLen, void* channel), void* channel) {
     uint32_t u = 0;
     uint32_t v = 0;
     int unpackedU = 0;
@@ -913,6 +940,7 @@ void simple8bDecodeEdgeStream(const uint64_t* compressedEdgeList, int compressed
     edge_t eList[eCap];
     int eLen = 0;
     double cost = .0;
+    int accumulator = 0;
     for (int i = 0; i < compressedEdgeListLen; i++) {
         double start = time_now();
         int unpacked = simple8b_decode32(decodedReceiver, compressedEdgeList[i]);
@@ -938,7 +966,7 @@ void simple8bDecodeEdgeStream(const uint64_t* compressedEdgeList, int compressed
             eLen++;
 
             if (eLen == eCap) {
-                fe(eList, eLen, channel);
+                accumulator += fe(eList, eLen, channel);
                 eLen = 0;
             }
         }
@@ -965,9 +993,10 @@ void simple8bDecodeEdgeStream(const uint64_t* compressedEdgeList, int compressed
     // printf("cost: %lf\n", cost);
 
     if (eLen) {
-        fe(eList, eLen, channel);
+        accumulator += fe(eList, eLen, channel);
         eLen = 0;
     }
+    return accumulator;
 }
 
 void simple8bDecodeWeightedEdgeStream(const uint64_t* compressedEdgeList, int compressedEdgeListLen, const void* edgeWeightList, size_t sizeOfEdgeWeight,

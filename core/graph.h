@@ -43,6 +43,8 @@ void graph_destroy(graph_t* restrict g);
 uint32_t graph_get_partition_id(const graph_t* restrict g, uint32_t vertexID);
 void graph_get_indegree(const graph_t* restrict g, vector_t* restrict indegree);
 void graph_get_outdegree(const graph_t* restrict g, vector_t* restrict outdegree);
+void graph_get_old_vertex_id_to_new_vertex_id(const graph_t* restrict g, vector_t* restrict otn);
+void graph_get_new_vertex_id_to_old_vertex_id(const graph_t* restrict g, vector_t* restrict nto);
 
 // -------------------------------- OFFSET -------------------------------
 // offset for strategy1 & strategy2
@@ -67,6 +69,8 @@ typedef struct offsetV {
     uint32_t endVertexID;
     uint32_t numOfPacked;
     int offsetID;
+    // for selective scheduling
+    int priority;
 } OffsetV;
 
 // ------------------------------ STRATEGY1 ------------------------------
@@ -93,6 +97,7 @@ void grid_streamer_foreach(grid_streamer_t* streamer,
                            bool scheduler(const offset_t* off, void* channel),
                            void fg(const offset_t* off, const void* compressedEdgeList, int compressedEdgeLen, const void* edgeWeightList, void* channel),
                            void* channel);
+void grid_streamer_sort_offsets_by_priority(grid_streamer_t* restrict streamer);
 
 // ------------------------------ STRATEGY2 ------------------------------
 typedef int8_t offsetStateFlag;
@@ -154,8 +159,8 @@ void vertex_streamer_foreach(vertex_streamer_t* restrict streamer,
                              void* channel);
 
 //  ------------------------------ USED FOR DECODING COMPRESSED STREAM ------------------------------
-void simple8bDecodeEdgeStream(const uint64_t* compressedEdgeList, int compressedEdgeListLen,
-                              void (*fe)(const edge_t* eList, int eLen, void* channel), void* channel);
+int simple8bDecodeEdgeStream(const uint64_t* compressedEdgeList, int compressedEdgeListLen,
+                             int (*fe)(const edge_t* eList, int eLen, void* channel), void* channel);
 
 void simple8bDecodeWeightedEdgeStream(const uint64_t* compressedEdgeList, int compressedEdgeListLen, const void* edgeWeightList, size_t sizeOfEdgeWeight,
                                       void (*fe)(const weighted_edge_t* eList, int eLen, void* channel), void* channel);
