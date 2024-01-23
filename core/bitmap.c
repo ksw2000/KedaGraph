@@ -1,9 +1,10 @@
+#include "bitmap.h"
+
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include "bitmap.h"
 
-extern inline void bitmap_init(bitmap_t* restrict map, uint32_t len){
+extern inline void bitmap_init(bitmap_t* restrict map, uint32_t len) {
     int one = ((len & 63) > 0) ? 1 : 0;
     map->bytesLen = (len >> 6) + one;
     map->bytes = calloc(sizeof(uint64_t), map->bytesLen);
@@ -11,7 +12,7 @@ extern inline void bitmap_init(bitmap_t* restrict map, uint32_t len){
     return;
 }
 
-extern inline void bitmap_destroy(bitmap_t* restrict b){
+extern inline void bitmap_destroy(bitmap_t* restrict b) {
     free(b->bytes);
 }
 
@@ -44,8 +45,19 @@ extern inline void bitmap_set(const bitmap_t* restrict b, uint32_t index) {
     b->bytes[index >> 6] = b->bytes[index >> 6] | ((uint64_t)1 << (index & 63));
 }
 
+extern inline void bitmap_atomic_set(const bitmap_t* restrict b, uint32_t index) {
+    __atomic_fetch_or_8(b->bytes + (index >> 6), ((uint64_t)1 << (index & 63)), __ATOMIC_RELAXED);
+}
+
 extern inline void bitmap_clear(const bitmap_t* restrict b, uint32_t index) {
     b->bytes[index >> 6] = b->bytes[index >> 6] & (~((uint64_t)1 << (index & 63)));
+}
+
+extern inline void bitmap_swap(bitmap_t* b1, bitmap_t* b2) {
+    bitmap_t tmp;
+    tmp = *b1;
+    *b1 = *b2;
+    *b2 = tmp;
 }
 
 extern inline int bitmap_get_set_bits(const bitmap_t* restrict b) {
