@@ -11,6 +11,7 @@
 #include <unistd.h>  // read() write() pread()
 
 #include "../core/config.h"
+#include "../core/time.h"
 #include "../core/util.h"
 #include "../core/vector.h"
 #include "preprocess_simple8b2.h"
@@ -214,7 +215,7 @@ typedef struct {
 } GenerateGridRoutineChannel;
 
 void* generateGridRoutine(void* args) {
-    GenerateGridRoutineChannel* channel = (GenerateGridRoutineChannel*)args;
+    GenerateGridRoutineChannel* channel = args;
 
     void* readBuffer = channel->readBuffer;  // cap: config.IOSIZE
     const uint32_t* restrict mapper = channel->oldIDToNewIDMapper;
@@ -279,7 +280,11 @@ void generateMeta(const char* input, const char* output, uint32_t vertices, uint
 
 // input format [4-byte vertices] [4-bytes vertices] [sizeOfEdgeWeight-byte weight]
 void generateBlocks(const char* input, const char* output, uint32_t vertices, uint32_t partitions, int threads, size_t sizeOfEdgeWeight, bool enableRenumber) {
+    double start = time_now();
     uint32_t* oldIDToNewIDMapper = renumber(input, output, vertices, threads, sizeOfEdgeWeight, !enableRenumber);
+    printf("reIndex took: %.2fs\n", time_since(start));
+
+    start = time_now();
 
     // create block
     int readFD = open(input, O_RDONLY, 0444);
@@ -288,7 +293,6 @@ void generateBlocks(const char* input, const char* output, uint32_t vertices, ui
         assert(false);
     }
 
-    // const int gridBufferSize = 768;  // 12 * 8 * 8
     const int gridBufferSize = 768;
 
     // initialize writeBuffer for each grid
@@ -299,7 +303,7 @@ void generateBlocks(const char* input, const char* output, uint32_t vertices, ui
         writer[i] = calloc(partitions, sizeof(Writer));
         assert(writer[i]);
         for (uint32_t j = 0; j < partitions; j++) {
-            writer[i][j].buffer = calloc(gridBufferSize * config.PAGESIZE, 1);
+            writer[i][j].buffer = memalign(config.PAGESIZE, gridBufferSize * config.PAGESIZE);
             assert(writer[i][j].buffer);
             writer[i][j].len = 0;
             writer[i][j].cap = gridBufferSize * config.PAGESIZE;
@@ -351,7 +355,7 @@ void generateBlocks(const char* input, const char* output, uint32_t vertices, ui
     // write back the non-empty buffer to the disk
     uint64_t writtenBytes = 0;
     for (int i = 0; i < threads; i++) {
-        printf("thread %d write %lu bytes\n", i, channelList[i].writtenBytes);
+        // printf("thread %d write %lu bytes\n", i, channelList[i].writtenBytes);
         writtenBytes += channelList[i].writtenBytes;
     }
     free(channelList);
@@ -359,7 +363,7 @@ void generateBlocks(const char* input, const char* output, uint32_t vertices, ui
     for (uint32_t i = 0; i < partitions; i++) {
         for (uint32_t j = 0; j < partitions; j++) {
             if (writer[i][j].len > 0) {
-                printf("write block[%2u][%2u] %lu bytes\n", i, j, writer[i][j].len);
+                // printf("write block[%2u][%2u] %lu bytes\n", i, j, writer[i][j].len);
                 if (writer[i][j].len > 0) {
                     uint64_t _writtenBytes = write(writer[i][j].fd, writer[i][j].buffer, writer[i][j].len);
                     assert(_writtenBytes == writer[i][j].len);
@@ -370,7 +374,7 @@ void generateBlocks(const char* input, const char* output, uint32_t vertices, ui
         }
     }
 
-    printf("write %lu bytes\n", writtenBytes);
+    // printf("write %lu bytes\n", writtenBytes);
 
     // close fd
     // destroy and free mutex
@@ -391,30 +395,44 @@ void generateBlocks(const char* input, const char* output, uint32_t vertices, ui
     // close readFD
     close(readFD);
 
+    printf("generate blocks took: %.2fs\n", time_since(start));
+
     generateMeta(input, output, vertices, writtenBytes / edgeSize, partitions, sizeOfEdgeWeight);
 }
 
-int main(int argc, char** args) {
-    // if(argc < 3){
-    //     printf("%s [input] [output-directory (end with slash)]\n", args[0]);
-    //     return 0;
-    // }
-    // char* input = args[1];
-    // char* output = args[2];
-    // printf("input: %s\n", input);
-    // printf("output: %s\n", output);
+int main(int argc, char** argv) {
+    if (argc != 7) {
+        printf("%s [input] [output (directory)] [partitions] [vertices] [sizeof(edgeWeight)] [reindex (true/false)]\n", argv[0]);
+        return 0;
+    }
+    char* input = argv[1];
+    char* output = calloc(strlen(argv[2]) + 16, sizeof(char));
+    if (argv[2][strlen(argv[2]) - 1] != '/') {
+        sprintf(output, "%s/", argv[2]);
+    } else {
+        sprintf(output, "%s", argv[2]);
+    }
 
-    // char* input = "/mnt/7AE2D5D5E2D595AB/data/com-friendster-fmt-reindex.ungraph.txt";
-    // char* output = "/mnt/7AE2D5D5E2D595AB/data/friendster_cgraph_p48_2/";
+    bool reindex;
+    if (!strcmp(argv[6], "false")) {
+        reindex = false;
+    } else if (!strcmp(argv[6], "true")) {
+        reindex = true;
+    } else {
+        printf("[reindex] should be \"true\" or \"false\"\n");
+        return 0;
+    }
 
-    // char* input = "/home/inhpc/Documents/data/twitter2010_fmt.txt";
-    // char* output = "/mnt/7AE2D5D5E2D595AB/data/Twitter2010_cgraph_p48_5/";
+    uint32_t partitions = atoi(argv[3]);
+    uint32_t vertices = atoi(argv[4]);
+    uint32_t sizeOfEdgeWeight = atoi(argv[5]);
 
-    // char* input = "/home/inhpc/Documents/data/twitter2010_fmt.txt";
-    // char* output = "/home/inhpc/Documents/data/Twitter2010_cgraph_p48_3/";
-
-    char* input = "/home/inhpc/Documents/data/raw/LiveJournal_fmt_with_random_weight.txt";
-    char* output = "/mnt/7AE2D5D5E2D595AB/data/cgraph/LiveJournal_p4_without_reindex2/";
+    printf("input: %s\n", input);
+    printf("output: %s\n", output);
+    printf("partitions:         %u\n", partitions);
+    printf("vertices:           %u\n", vertices);
+    printf("sizeOfEdgeWeight:   %u\n", sizeOfEdgeWeight);
+    printf("reindex: %s\n", reindex ? "true" : "false");
 
     // create output directory
     struct stat info;
@@ -428,26 +446,17 @@ int main(int argc, char** args) {
         mkdir(output, 0700);
     }
 
-    // LiveJournal
-    const uint32_t vertices = 4847571;
-    const uint32_t partitions = 4;
-    const size_t sizeOfEdgeWeight = 4;
-
-    // Twitter2010
-    // const uint32_t vertices = 41652230;
-    // const uint32_t partitions = 48;
-    // const size_t sizeOfEdgeWeight = 0;
-
-    // Friendster
-    // const uint32_t vertices = 65608366;
-    // const uint32_t partitions = 40;
-    // const size_t sizeOfEdgeWeight = 0;
-
     const int threads = 8;
 
-    generateBlocks(input, output, vertices, partitions, threads, sizeOfEdgeWeight, false);
+    generateBlocks(input, output, vertices, partitions, threads, sizeOfEdgeWeight, reindex);
+    double start = time_now();
     mergeBySimple8b(output, partitions, sizeOfEdgeWeight, "row");
+    printf("mergeBySimple8b() source orientation: %.2f s\n", time_since(start));
+    start = time_now();
     mergeBySimple8b(output, partitions, sizeOfEdgeWeight, "col");
+    printf("mergeBySimple8b() destination orientation: %.2f s\n", time_since(start));
+
+    free(output);
 
     return 0;
 }

@@ -310,8 +310,9 @@ void mergeEdgeList(const graph_t* restrict g, const vector_t* restrict inDegree,
         munmap(outEdgesAddress, outEdgeFileSize);
         close(inEdgeFd);
         close(outEdgeFd);
-        printf("complete partition: %u\n", p);
+        printf("complete partition: %u\r", p);
     }
+    printf("\n");
 
     // The values in `waitingCompression` must be written to `writeBufferLen` first.
     for (int i = 0; i < waitingCompression.len;) {
@@ -339,9 +340,32 @@ void mergeEdgeList(const graph_t* restrict g, const vector_t* restrict inDegree,
     }
 }
 
-int main() {
-    const char* input = "/mnt/7AE2D5D5E2D595AB/data/cgraph/LiveJournal_p4_without_reindex2/";
-    // const char* input = "/home/inhpc/Documents/data/Twitter2010_cgraph_p48/";
+int main(int argc, char** argv) {
+    if (argc != 3) {
+        printf("%s [input] [align(true/false)]\n", argv[0]);
+        return 0;
+    }
+
+    char* input = calloc(strlen(argv[1]) + 16, sizeof(char));
+    if (argv[1][strlen(argv[1]) - 1] != '/') {
+        sprintf(input, "%s/", argv[1]);
+    } else {
+        sprintf(input, "%s", argv[1]);
+    }
+
+    bool align;
+    if (!strcmp(argv[2], "false")) {
+        align = false;
+    } else if (!strcmp(argv[2], "true")) {
+        align = true;
+    } else {
+        printf("argv[2] should be \"true\" or \"false\"\n");
+        return 0;
+    }
+
+    printf("input: %s\n", input);
+    printf("align: %s\n", align ? "true" : "false");
+
     graph_t g;
     graph_init(&g, input, Compress_Simple8b2);
 
@@ -357,11 +381,15 @@ int main() {
     vector_mmap_file_to_mem(&outDegree, outDegreeMappingFn);
     free(outDegreeMappingFn);
 
+    double start = time_now();
     generateEdgeList(&g, &inDegree, 1, "inEdges");
-    printf("generateEdgeList inEdges: done\n");
+    printf("generateEdgeList inEdges took %.2fs\n", time_since(start));
+    start = time_now();
     generateEdgeList(&g, &outDegree, 1, "outEdges");
-    printf("generateEdgeList outEdges: done\n");
-    mergeEdgeList(&g, &inDegree, &outDegree, true);
+    printf("generateEdgeList outEdges took %.2fs\n", time_since(start));
+    start = time_now();
+    mergeEdgeList(&g, &inDegree, &outDegree, align);
+    printf("merging list took: %.2fs\n", time_since(start));
 
     vector_destroy(&inDegree);
     vector_destroy(&outDegree);
