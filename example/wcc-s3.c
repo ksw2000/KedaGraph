@@ -1,12 +1,18 @@
-#include <stdio.h>
 #include <pthread.h>
+#include <stdio.h>
 
-#include "../core/graph.h"
-#include "../core/time.h"
 #include "../core/bitmap.h"
-#include "../core/vector.h"
-#include "../core/util.h"
+#include "../core/graph.h"
 #include "../core/stack.h"
+#include "../core/time.h"
+#include "../core/util.h"
+#include "../core/vector.h"
+
+const char* LiveJournal = "/home/inhpc/Documents/data/cgraph/LiveJournal_p8/";
+const char* Twitter2010 = "/home/inhpc/Documents/data/cgraph/Twitter2010_p48/";
+const char* LiveJournalHDD = "/mnt/7AE2D5D5E2D595AB/data/cgraph/LiveJournal_p4/";
+const char* Twitter2010HDD = "/mnt/7AE2D5D5E2D595AB/data/cgraph/Twitter2010_p48/";
+const char* Twitter2010HDDWithoutReindex32 = "/mnt/7AE2D5D5E2D595AB/data/cgraph/twitter2010_p32_without_reindex/";
 
 typedef struct {
     graph_t* graph;
@@ -72,10 +78,7 @@ extern inline void fv(uint32_t vertex, const uint32_t* vertexList, int inEdgesLe
 }
 
 int main() {
-    // const char* input = "/home/inhpc/Documents/data/cgraph/LiveJournal_cgraph_p4_unalign/";
-    // const char* input = "/home/inhpc/Documents/data/Twitter2010_cgraph_p48_unalign/";
-    // const char* input = "/home/inhpc/Documents/data/cgraph/LiveJournal_with_weight_p4/";
-    const char* input = "/mnt/7AE2D5D5E2D595AB/data/cgraph/LiveJournal_p4_without_reindex2/";
+    const char* input = Twitter2010HDDWithoutReindex32;
 
     graph_t g;
     graph_init(&g, input, Compress_Simple8b2);
@@ -94,19 +97,21 @@ int main() {
         .offsets = &streamer.offsets,
     };
 
-    char* labelFn = util_join_path(input, "label.simple8b2.cgraph");
-    vector_init(&channel.label, labelFn, true, g.Vertices, 4);
+    vector_init(&channel.label, "", true, g.Vertices, 4);
+
+    vector_t nto;
+    graph_get_new_vertex_id_to_old_vertex_id(&g, &nto);
     for (int i = 0; i < g.Vertices; i++) {
-        vector_set_uint32(&channel.label, i, i);
+        vector_set_uint32(&channel.label, i, vector_get_uint32(&nto, i));
     }
-    free(labelFn);
+    vector_destroy(&nto);
 
     bitmap_init(&channel.activitiesReader, streamer.offsets.len);
     bitmap_init(&channel.activitiesWriter, streamer.offsets.len);
     bitmap_set_all(&channel.activitiesReader);
 
     pthread_mutex_init(&channel.lock, NULL);
-    
+
     double start = time_now();
     while (channel.activity > 0) {
         printf("%7d: %d\n", iteration, channel.activity);
@@ -120,7 +125,6 @@ int main() {
         iteration++;
     }
     double took = time_since(start);
-
 
     bitmap_t counter;
     bitmap_init(&counter, g.Vertices);
