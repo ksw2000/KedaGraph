@@ -4,21 +4,8 @@
 #include "../core/config.h"
 #include "../core/graph.h"
 #include "../core/time.h"
-#include "../core/vector.h"
 #include "../core/util.h"
-
-const char* LiveJournal = "/home/inhpc/Documents/data/cgraph/LiveJournal_with_weight_p4/";
-const char* LiveJournalCGraphP4 = "/home/inhpc/Documents/data/LiveJournal_cgraph_p4/";
-const char* LiveJournalCGraphP8 = "/home/inhpc/Documents/data/LiveJournal_cgraph_p8/";
-const char* Twitter2010 = "/home/inhpc/Documents/data/Twitter2010/";
-const char* Twitter2010CGraphP32 = "/home/inhpc/Documents/data/Twitter2010_cgraph_p32/";
-const char* Twitter2010CGraphP48 = "/home/inhpc/Documents/data/Twitter2010_cgraph_p48/";
-const char* Twitter2010CGraphP48HDD = "/mnt/7AE2D5D5E2D595AB/data/Twitter2010_cgraph_p48/";
-const char* Twitter2010CGraphP64 = "/home/inhpc/Documents/data/Twitter2010_cgraph_p64/";
-const char* LiveJournalHDD = "/mnt/7AE2D5D5E2D595AB/data/LiveJournal/";
-const char* Twitter2010HDD = "/mnt/7AE2D5D5E2D595AB/data/Twitter2010/";
-const char* Friendster = "/home/inhpc/Documents/data/friendster_cgraph_p48/";
-const char* FriendsterHDD = "/mnt/7AE2D5D5E2D595AB/data/friendster_cgraph_p48/";
+#include "../core/vector.h"
 
 typedef struct {
     vector_t degree;
@@ -37,29 +24,32 @@ static inline void postProcessForEachShard(uint32_t vertexIDBegin, uint32_t vert
     }
 }
 
-static inline void feWithCrossProp(const edge_t* eList, int eLen, void* channel) {
+static inline int feWithCrossProp(const edge_t* eList, int eLen, void* channel) {
     PRChannel* ch = channel;
     for (int i = 0; i < eLen; i++) {
         const edge_t e = eList[i];
         vector_atomic_add_float(&ch->sum, e.V, vector_get_float(&ch->pagerank, e.U));
         vector_atomic_add_float(&ch->sumSecond, e.V, vector_get_float(&ch->sum, e.U));
     }
+    return 0;
 }
 
-static inline void feForIntraPropagation(const edge_t* eList, int eLen, void* channel) {
+static inline int feForIntraPropagation(const edge_t* eList, int eLen, void* channel) {
     PRChannel* ch = channel;
     for (int i = 0; i < eLen; i++) {
         const edge_t e = eList[i];
         vector_atomic_add_float(&ch->sumSecond, e.V, vector_get_float(&ch->sum, e.U));
     }
+    return 0;
 }
 
-static inline void fe(const edge_t* eList, int eLen, void* channel) {
+static inline int fe(const edge_t* eList, int eLen, void* channel) {
     PRChannel* ch = channel;
     for (int i = 0; i < eLen; i++) {
         const edge_t e = eList[i];
         vector_atomic_add_float(&ch->sum, e.V, vector_get_float(&ch->pagerank, e.U));
     }
+    return 0;
 }
 
 extern inline void fgPrimary(const offset_t* off, const void* rawEdgeList, int rawEdgeListLen, void* channel) {
@@ -78,38 +68,36 @@ extern inline void fgSecondary(const offset_t* off, const void* rawEdgeList, int
     simple8bDecodeEdgeStream((uint64_t*)rawEdgeList, rawEdgeListLen >> 3, fe, channel);
 };
 
-int main(int argc, char** args) {
-    // config
-    const int iterations = 10;
-    const char* input = LiveJournal;
-    const int threads = 8;
-    printf("input = %s\n", input);
+int main(int argc, char** argv) {
+    if (argc != 5) {
+        printf("%s [graph] [iterations] [threads] [memory (GB)]\n", argv[0]);
+        return 0;
+    }
+    char* input = argv[1];
+    int iterations = atoi(argv[2]);
+    int threads = atoi(argv[3]);
+    int64_t memory = atoi(argv[4]);
 
     // declare graph and vectors
     graph_t g;
     graph_init(&g, input, Compress_Simple8b2);
     PRChannel channel;
 
-    char* pagerankVectorFn = util_join_path(input, "pagerank.s2.cgraph");
+    char* pagerankVectorFn = util_join_path(input, "pagerank.s2.vector4");
     vector_init(&channel.pagerank, pagerankVectorFn, true, g.Vertices, sizeof(float));
     free(pagerankVectorFn);
 
-    char* sumVectorFn = util_join_path(input, "sum.s2.cgraph");
+    char* sumVectorFn = util_join_path(input, "sum.s2.vector4");
     vector_init(&channel.sum, sumVectorFn, true, g.Vertices, sizeof(float));
     free(sumVectorFn);
 
-    char* sumSecondVectorFn = util_join_path(input, "sumsecond.s2.cgraph");
+    char* sumSecondVectorFn = util_join_path(input, "sumsecond.s2.vector4");
     vector_init(&channel.sumSecond, sumSecondVectorFn, true, g.Vertices, sizeof(float));
     free(sumSecondVectorFn);
 
     // load degree
     double start = time_now();
-
-    char* outDegreeFn = util_join_path(input, "out-degree.vector4");
-    vector_init(&channel.degree, outDegreeFn, true, g.Vertices, sizeof(uint32_t));
-    vector_mmap_file_to_mem(&channel.degree, outDegreeFn);
-    free(outDegreeFn);
-
+    graph_get_outdegree(&g, &channel.degree);
     printf("loading degree took %.2f seconds\n", time_since(start));
 
     start = time_now();
@@ -119,19 +107,13 @@ int main(int argc, char** args) {
         vector_set_float(&channel.pagerank, i, 1.f / (float)vector_get_uint32(&channel.degree, i));
     }
 
-    int64_t KB = 1024;
-    int64_t MB = 1024 * KB;
-    int64_t GB = 1024 * MB;
-    int64_t memory = 16LL * GB - vector_size(&channel.degree) - vector_size(&channel.pagerank) -
-                     vector_size(&channel.sum) - vector_size(&channel.sumSecond) - 8 * config.IOSIZE;
-    memory = memory * 0.25;
-
-    if (argc > 1 && !strcmp(args[1], "nocache")) {
-        printf("no cache\n");
-        memory = 0;
-    }
+    const int64_t GB = 1LL << 30;
+    memory = memory * GB - vector_size(&channel.degree) - vector_size(&channel.pagerank) -
+             vector_size(&channel.sum) - vector_size(&channel.sumSecond) - 8 * config.IOSIZE;
+    memory = memory * 0.7;
 
     printf("memory: %.2f MB\n", memory / 1024.0 / 1024.0);
+
     advanced_streamer_t streamer;
     advanced_streamer_init(&streamer, &g, DestinationOrient, threads, memory);
 
@@ -176,6 +158,20 @@ int main(int argc, char** args) {
     for (int i = 0; i < 10; i++) {
         printf("[%2d] %.4f\n", i, vector_get_float(&channel.pagerank, (uint32_t)i));
     }
+
+    vector_t otn;
+    graph_get_old_vertex_id_to_new_vertex_id(&g, &otn);
+    vector_t pagerank2;
+    char* pagerank2Fn = util_join_path(input, "pagerank.ori.vector4");
+    vector_init(&pagerank2, pagerank2Fn, true, g.Vertices, sizeof(float));
+    free(pagerank2Fn);
+    for (int i = 0; i < g.Vertices; i++) {
+        vector_set_float(&pagerank2, i, vector_get_float(&channel.pagerank, vector_get_uint32(&otn, i)));
+    }
+    vector_in_mem_to_mmap(&pagerank2);
+
+    vector_destroy(&pagerank2);
+    vector_destroy(&otn);
 
     // free the allocated memory
     advanced_streamer_destroy(&streamer);
