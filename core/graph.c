@@ -22,7 +22,6 @@
 #include "vector.h"
 
 // vertexID: 4 byte
-
 // └── dir
 //     ├── col-simple8b
 //     ├── col-offset-simple8b
@@ -33,7 +32,6 @@
 //     ├── in-degree.vector4        // corresponding to new vertexID
 //     ├── out-degree.vector4       // corresponding to new vertexID
 //     └── meta
-
 extern inline void graph_init(graph_t* restrict g, const char* restrict dir, compression_scheme_t compressScheme) {
     size_t sizeOfEdgeWeight;
     uint32_t vertices, partitions;
@@ -515,7 +513,7 @@ void* forEachPrimaryGrid(void* receiver) {
                     }
                 } else {
                     int n = pread(streamer->fd, buffer, off->length, off->offset);
-                    assert(n >= 0);
+                    assert(n == off->length);
                     if (n > 0) {
                         args->forEachGrid(off, buffer, n, args->channel);
                     }
@@ -560,7 +558,7 @@ void* forEachSecondaryGrid(void* receiver) {
                     }
                 } else {
                     int n = pread(streamer->fd, buffer, off->length, off->offset);
-                    assert(n >= 0);
+                    assert(n == off->length);
                     if (n > 0) {
                         args->forEachGrid(off, buffer, n, args->channel);
                     }
@@ -644,12 +642,12 @@ typedef struct grid_args_t {
     void* channel;
     grid_streamer_t* streamer;
     bool (*scheduler)(const offset_t* off, void* channel);
-    void (*fg)(const offset_t* off, const void* compressedEdgeList, int compressedEdgeLen, const void* edgeWeightList, void* channel);
+    int (*fg)(const offset_t* off, const void* compressedEdgeList, int compressedEdgeLen, const void* edgeWeightList, void* channel);
 } grid_args_t;
 
 extern inline void grid_streamer_foreach(grid_streamer_t* streamer,
                                          bool scheduler(const offset_t* off, void* channel),
-                                         void fg(const offset_t* off, const void* compressedEdgeList, int compressedEdgeLen, const void* edgeWeightList, void* channel),
+                                         int fg(const offset_t* off, const void* compressedEdgeList, int compressedEdgeLen, const void* edgeWeightList, void* channel),
                                          void* channel) {
     streamer->offsetsReadAt = 0;
     grid_args_t* channelSenderList = calloc(streamer->threads, sizeof(grid_args_t));
@@ -700,12 +698,12 @@ void* forEachGrid(void* receiver) {
     while (off) {
         if (!args->scheduler || args->scheduler(off, args->channel)) {
             int n = pread(streamer->fd, buffer, off->length, off->offset);
-            assert(n >= 0);
+            assert(n == off->length);
             if (n > 0) {
                 if (streamer->edgeWeight) {
-                    args->fg(off, buffer, n, streamer->edgeWeight + off->edgeWeightOffset, args->channel);
+                    off->priority = args->fg(off, buffer, n, streamer->edgeWeight + off->edgeWeightOffset, args->channel);
                 } else {
-                    args->fg(off, buffer, n, NULL, args->channel);
+                    off->priority = args->fg(off, buffer, n, NULL, args->channel);
                 }
             }
         }
@@ -799,13 +797,17 @@ extern inline void vertex_streamer_destroy(vertex_streamer_t* streamer) {
     }
 }
 
+extern inline void vertex_streamer_sort_offsets_by_priority(vertex_streamer_t* restrict streamer) {
+    stack_sort(&streamer->offsets, sort_priority_compare);
+}
+
 typedef struct {
     int tid;
     vertex_streamer_t* streamer;
     void* channel;  // user defined channel
     bool (*scheduler)(const OffsetV* off, void* channel);
     void (*fv)(uint32_t vertex, const uint32_t* vertexList, int inEdgesLen, int outEdgesLen, const void* edgeWeightList, void* channel);
-} VertexStreamerGridArgs;
+} vertex_streamer_grid_args_t;
 
 void* forEachVertexShard(void*);
 
@@ -814,9 +816,9 @@ extern inline void vertex_streamer_foreach(vertex_streamer_t* restrict streamer,
                                            void (*fv)(uint32_t vertex, const uint32_t* vertexList, int inEdgesLen, int outEdgesLen, const void* edgeWeightList, void* channel),
                                            void* channel) {
     streamer->offsetsReadAt = 0;
-    VertexStreamerGridArgs* channelSenderList = calloc(streamer->threads, sizeof(VertexStreamerGridArgs));
+    vertex_streamer_grid_args_t* channelSenderList = calloc(streamer->threads, sizeof(vertex_streamer_grid_args_t));
     for (int i = 0; i < streamer->threads; i++) {
-        VertexStreamerGridArgs* channelSender = channelSenderList + i;
+        vertex_streamer_grid_args_t* channelSender = channelSenderList + i;
         channelSender->tid = i;
         channelSender->channel = channel;
         channelSender->streamer = streamer;
@@ -832,7 +834,7 @@ extern inline void vertex_streamer_foreach(vertex_streamer_t* restrict streamer,
 }
 
 void* forEachVertexShard(void* receiver) {
-    VertexStreamerGridArgs* args = receiver;
+    vertex_streamer_grid_args_t* args = receiver;
     vertex_streamer_t* streamer = args->streamer;
     void* buffer = streamer->bufferInHeap + config.IOSIZE * args->tid;
     circular_queue_t q;
@@ -851,6 +853,7 @@ void* forEachVertexShard(void* receiver) {
     while (off) {
         if (!args->scheduler || args->scheduler(off, args->channel)) {
             int n = pread(streamer->fd, buffer, off->length, off->offset);
+            assert(n == off->length);
             if (n > 0) {
                 // unpacked data
                 uint32_t v = (uint32_t)off->startVertexID;
@@ -939,12 +942,12 @@ int simple8bDecodeEdgeStream(const uint64_t* compressedEdgeList, int compressedE
     const int eCap = 2048;
     edge_t eList[eCap];
     int eLen = 0;
-    double cost = .0;
+    // double cost = .0;
     int accumulator = 0;
     for (int i = 0; i < compressedEdgeListLen; i++) {
         double start = time_now();
         int unpacked = simple8b_decode32(decodedReceiver, compressedEdgeList[i]);
-        cost += time_since(start);
+        // cost += time_since(start);
 
         if (unpackedU == 0) {
             unpackedU = unpacked;
@@ -999,8 +1002,8 @@ int simple8bDecodeEdgeStream(const uint64_t* compressedEdgeList, int compressedE
     return accumulator;
 }
 
-void simple8bDecodeWeightedEdgeStream(const uint64_t* compressedEdgeList, int compressedEdgeListLen, const void* edgeWeightList, size_t sizeOfEdgeWeight,
-                                      void (*fe)(const weighted_edge_t* eList, int eLen, void* channel), void* channel) {
+int simple8bDecodeWeightedEdgeStream(const uint64_t* compressedEdgeList, int compressedEdgeListLen, const void* edgeWeightList, size_t sizeOfEdgeWeight,
+                                     int (*fe)(const weighted_edge_t* eList, int eLen, void* channel), void* channel) {
     uint32_t u = 0;
     uint32_t v = 0;
     int unpackedU = 0;
@@ -1019,6 +1022,7 @@ void simple8bDecodeWeightedEdgeStream(const uint64_t* compressedEdgeList, int co
     const int eCap = 2048;
     weighted_edge_t eList[eCap];
     int eLen = 0;
+    int accumulator = 0;
     for (int i = 0; i < compressedEdgeListLen; i++) {
         int unpacked = simple8b_decode32(decodedReceiver, compressedEdgeList[i]);
         if (unpackedU == 0) {
@@ -1043,7 +1047,7 @@ void simple8bDecodeWeightedEdgeStream(const uint64_t* compressedEdgeList, int co
             weightedEdgeOffset += sizeOfEdgeWeight;
 
             if (eLen == eCap) {
-                fe(eList, eLen, channel);
+                accumulator += fe(eList, eLen, channel);
                 eLen = 0;
             }
         }
@@ -1067,7 +1071,8 @@ void simple8bDecodeWeightedEdgeStream(const uint64_t* compressedEdgeList, int co
     }
 
     if (eLen) {
-        fe(eList, eLen, channel);
+        accumulator += fe(eList, eLen, channel);
         eLen = 0;
     }
+    return accumulator;
 }
