@@ -16,6 +16,7 @@ extern inline void vector_init(vector_t* restrict vec, const char* restrict file
     vec->len = len;
     vec->unit = unit;
     vec->filename = calloc(strlen(filename) + 1, sizeof(char));
+    assert(vec->filename);
     strcpy(vec->filename, filename);
     vec->inMemory = inMemory;
 
@@ -29,6 +30,7 @@ extern inline void vector_init(vector_t* restrict vec, const char* restrict file
 
         size_t size = vec->len * vec->unit;
         char* buffer = calloc(config.PAGESIZE, sizeof(char));
+        assert(buffer);
         for (int i = size / config.PAGESIZE; i >= 0; i--) {
             assert(write(vec->fd, buffer, config.PAGESIZE) == config.PAGESIZE);
         }
