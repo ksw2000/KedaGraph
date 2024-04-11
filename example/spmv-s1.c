@@ -2,7 +2,6 @@
 
 #include "../core/graph.h"
 #include "../core/time.h"
-// #include "../core/util.h"
 #include "../core/vector.h"
 
 typedef struct {
