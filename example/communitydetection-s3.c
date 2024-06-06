@@ -20,13 +20,21 @@ typedef struct hash_t {
     int cap;
 } hash_t;
 
-inline void hash_init(hash_t* h) {
-    h->bucket = calloc(64, sizeof(hash_el*));
-    h->cap = 64;
+inline void hash_init(hash_t* h, int cap) {
+    size_t c = 1;
+    while (cap > 0) {
+        cap = cap >> 1;
+        c = c << 1;
+    }
+    if (c < 8) {
+        c = 8;
+    }
+    h->bucket = calloc(c, sizeof(hash_el*));
+    h->cap = c;
 }
 
 inline hash_el* hash_get(hash_t* h, int key) {
-    unsigned code = key & (h->cap-1);
+    unsigned code = key & (h->cap - 1);
     for (hash_el* cur = h->bucket[code]; cur; cur = cur->next) {
         if (cur->key == key) {
             return cur;
@@ -40,7 +48,7 @@ inline void hash_set(hash_t* h, int key, int val) {
     if (el) {
         el->val = val;
     } else {
-        unsigned code = key & (h->cap-1);
+        unsigned code = key & (h->cap - 1);
         hash_el* e = calloc(1, sizeof(hash_el));
         e->key = key;
         e->val = val;
@@ -82,14 +90,14 @@ extern inline void fv(uint32_t vertex, const uint32_t* vertexList, int inEdgesLe
 
     if (bitmap_get(&ch->readActivity, vertex) == 0) return;
 
-    hash_t map;
-    hash_init(&map);
-
     int numOfEdges = inEdgesLen + outEdgesLen;
+    hash_t map;
+    hash_init(&map, numOfEdges);
 
     int maxLabel = 0;
     int maxCount = 0;
     if (numOfEdges == 0) return;
+    // assert(numOfEdges >= 0);
     for (uint32_t i = 0; i < numOfEdges; i++) {
         uint32_t neighbor = vertexList[i];
         // get the label of neighbor
@@ -134,12 +142,13 @@ int decreasingInts(const void* a, const void* b) {
 }
 
 int main(int argc, char** argv) {
-    if (argc != 2) {
-        printf("%s [path_of_graph]\n", argv[0]);
+    if (argc != 3) {
+        printf("%s [path_of_graph] [maximum_iterations set 0 to disable]\n", argv[0]);
         return 0;
     }
 
     char* input = argv[1];
+    int maximumIterations = atoi(argv[2]);
 
     graph_t g;
     graph_init(&g, input, Compress_Simple8b2);
@@ -167,17 +176,8 @@ int main(int argc, char** argv) {
     }
 
     double start = time_now();
-    for (int iteration = 0; bitmap_get_set_bits(&ch.readActivity) > 0; iteration++) {
-        printf("%7d: %d\n", iteration, bitmap_get_set_bits(&ch.readActivity));
-
+    for (int iteration = 0; (maximumIterations == 0 || iteration < maximumIterations) && bitmap_get_set_bits(&ch.readActivity) > 0; iteration++) {
         vertex_streamer_foreach(&streamer, scheduler, fv, &ch);
-
-        // for (int i = 0; i < streamer.offsets.len; i++) {
-        //     offset_t* off = stack_read(&streamer.offsets, i);
-        //     off->priority = rand();
-        // }
-        // vertex_streamer_sort_offsets_by_priority(&streamer);
-
         bitmap_swap(&ch.writeActivity, &ch.readActivity);
         bitmap_clear_all(&ch.writeActivity);
     }
@@ -212,46 +212,3 @@ int main(int argc, char** argv) {
 
     return 0;
 }
-
-/**
-cgraph
-
-number of different label: 96325
-label: 4162205 count: 4055112
-label: 10142 count: 493379
-label: 4845737 count: 4108
-label: 2696115 count: 3016
-label: 9276 count: 929
-label: 4835034 count: 844
-label: 2622150 count: 624
-label: 1651488 count: 597
-label: 2689484 count: 425
-label: 4819316 count: 406
-
-graph-chi
-
-Total number of different labels (components/communities): 64222
-List of labels was written to file: /home/inhpc/Documents/data/graphchi/LiveJournal/LiveJournal.components
-1. label: 4162205, size: 4064724
-2. label: 10142, size: 502412
-3. label: 4845737, size: 16683
-4. label: 2696115, size: 3028
-5. label: 9276, size: 933
-6. label: 4835034, size: 807
-7. label: 2622150, size: 673
-8. label: 1651488, size: 597
-9. label: 2689484, size: 427
-10. label: 4819316, size: 407
-11. label: 4297732, size: 380
-12. label: 2618942, size: 367
-13. label: 2790862, size: 366
-14. label: 3208570, size: 356
-15. label: 3520389, size: 325
-16. label: 18792, size: 315
-17. label: 4210525, size: 288
-18. label: 3035301, size: 281
-19. label: 3541589, size: 273
-20. label: 3829186, size: 268
-
-    ./bin/example_apps/communitydetection file /home/inhpc/Documents/data/graphchi/LiveJournal/LiveJournal
-*/
