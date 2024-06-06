@@ -21,28 +21,35 @@ extern inline bool scheduler(const offset_t* restrict off, void* restrict channe
 
 static inline int fe(const edge_t* restrict eList, int eLen, void* channel) {
     WCCChannel* restrict ch = channel;
+    int activity = 0;
     for (int i = 0; i < eLen; i++) {
         const edge_t e = eList[i];
         const uint32_t labelU = vector_get_uint32(&ch->label, e.U);
         const uint32_t labelV = vector_get_uint32(&ch->label, e.V);
         if (labelU < labelV) {
             vector_atomic_set_uint32(&ch->label, e.V, labelU);
-            bitmap_atomic_set(&ch->activitiesWriter, graph_get_partition_id(ch->graph, e.V));
+            activity++;
         }
     }
-    return 0;
+    return activity;
 }
 
-extern inline void fg(const offset_t* off, const void* rawEdgeList, int rawEdgeListLen, const void* edgeWeightList, void* channel) {
-    simple8bDecodeEdgeStream((uint64_t*)rawEdgeList, rawEdgeListLen >> 3, fe, channel);
+extern inline int fg(const offset_t* off, const void* rawEdgeList, int rawEdgeListLen, const void* edgeWeightList, void* channel) {
+    int activity = simple8bDecodeEdgeStream((uint64_t*)rawEdgeList, rawEdgeListLen >> 3, fe, channel);
+    if (activity > 0) {
+        WCCChannel* restrict ch = channel;
+        bitmap_atomic_set(&ch->activitiesWriter, off->mainAxis);
+    }
+    return activity;
 };
 
 int main(int argc, char** argv) {
-    if (argc != 2) {
-        printf("%s [graph]\n", argv[0]);
+    if (argc != 3) {
+        printf("%s [graph] [threads]\n", argv[0]);
         return 0;
     }
     char* input = argv[1];
+    int threads = atoi(argv[2]);
 
     graph_t g;
     graph_init(&g, input, Compress_Simple8b2);
@@ -51,7 +58,7 @@ int main(int argc, char** argv) {
     double start = time_now();
 
     grid_streamer_t streamer;
-    grid_streamer_init(&streamer, &g, DestinationOrient, 8);
+    grid_streamer_init(&streamer, &g, DestinationOrient, threads);
 
     WCCChannel channel = {
         .graph = &g,
@@ -74,7 +81,7 @@ int main(int argc, char** argv) {
     int iteration = 0;
     while (bitmap_get_set_bits(&channel.activitiesReader) > 0) {
         iteration++;
-        printf("%7d: %d\n", iteration, bitmap_get_set_bits(&channel.activitiesReader));
+        // printf("%7d: %d\n", iteration, bitmap_get_set_bits(&channel.activitiesReader));
         grid_streamer_foreach(&streamer, scheduler, fg, &channel);
 
         // swap activitiesReader and activitiesWriter
@@ -91,8 +98,6 @@ int main(int argc, char** argv) {
         bitmap_set(&counter, j);
     }
 
-    // LiveJournal  397380
-    // Twitter2010 6271207
     printf("bitmap counter wcc: %d took: %fs\n", bitmap_get_set_bits(&counter), took);
 
     grid_streamer_destroy(&streamer);
