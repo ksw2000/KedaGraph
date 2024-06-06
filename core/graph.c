@@ -13,8 +13,6 @@
 
 #include "circular_queue.h"
 #include "config.h"
-// #include "offset.h"
-// #include "offset_v.h"
 #include "simple8b.h"
 #include "stack.h"
 #include "time.h"
@@ -31,6 +29,8 @@
 //     ├── otn.vector4              // old vertexID to new VertexID
 //     ├── in-degree.vector4        // corresponding to new vertexID
 //     ├── out-degree.vector4       // corresponding to new vertexID
+//     ├── vertex-compressed        // for vertex streamer
+//     ├── vertex-compressed-offset
 //     └── meta
 extern inline void graph_init(graph_t* restrict g, const char* restrict dir, compression_scheme_t compressScheme) {
     size_t sizeOfEdgeWeight;
@@ -147,17 +147,6 @@ static inline int graph_openEdgesFile(const graph_t* restrict g, orientation_t o
                 break;
             case SourceOrient:
                 input = util_join_path(g->dataDirectory, "row");
-                break;
-            default:
-                assert(false);
-        }
-    } else if (g->compressScheme == Compress_VarLen3) {
-        switch (orientation) {
-            case DestinationOrient:
-                input = util_join_path(g->dataDirectory, "col-compressed-varlen3");
-                break;
-            case SourceOrient:
-                input = util_join_path(g->dataDirectory, "row-compressed-varlen3");
                 break;
             default:
                 assert(false);
@@ -359,7 +348,6 @@ extern inline void advanced_streamer_foreach_primary(advanced_streamer_t* restri
         channelSender->afterProcessingAShard = afterProcessingAShard;
 
         switch (streamer->g->compressScheme) {
-            case Compress_VarLen3:
             case Compress_None:
                 fprintf(stderr, "@TODO");
                 fprintf(stderr, "@Not implemented");
@@ -392,7 +380,6 @@ extern inline void advanced_streamer_foreach_secondary(advanced_streamer_t* rest
         channelSender->forEachGrid = forEachGrid;
         switch (streamer->g->compressScheme) {
             case Compress_None:
-            case Compress_VarLen3:
                 fprintf(stderr, "@TODO");
                 fprintf(stderr, "@Not implemented");
                 break;
@@ -663,7 +650,6 @@ extern inline void grid_streamer_foreach(grid_streamer_t* streamer,
                 printf("@deprecated\n");
                 assert(false);
                 break;
-            case Compress_VarLen3:
             case Compress_Simple8b2:
                 pthread_create(streamer->threadList + i, NULL, forEachGrid, channelSender);
                 break;
@@ -930,7 +916,7 @@ int simple8bDecodeEdgeStream(const uint64_t* compressedEdgeList, int compressedE
     int unpackedU = 0;
     int unpackedV = 0;
 
-    // 這裡的 queue 不會可能會超過 240
+    // 這裡的 queue 不可能會超過 240
     // 且 enqueue 後一定會 dequeue 到 empty 才會觸發下一次 enqueue
     uint32_t decodedReceiver[256];
     uint32_t wq[256];
