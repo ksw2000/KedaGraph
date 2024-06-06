@@ -92,7 +92,7 @@ extern inline void mergeBySimple8b(const char* folder /*end with slash*/, uint32
             free(blockReaderFn);
 
             uint64_t n = lseek(blockReader, 0, SEEK_END);
-            printf("merging block-%u-%u: %13lu bytes (%luMB)\n", i, j, n, n / 1024 / 1024);
+            // printf("merging block-%u-%u: %13lu bytes (%luMB)\n", i, j, n, n / 1024 / 1024);
             // seek to the start
             lseek(blockReader, 0, SEEK_SET);
 

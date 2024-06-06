@@ -55,8 +55,8 @@ int main(int argc, char** argv) {
 
     printf("spmv took %.2f seconds.\n", took);
 
-    vector_in_mem_to_mmap(&channel.input);
-    vector_in_mem_to_mmap(&channel.output);
+    // vector_in_mem_to_mmap(&channel.input);
+    // vector_in_mem_to_mmap(&channel.output);
 
     vector_destroy(&channel.input);
     vector_destroy(&channel.output);

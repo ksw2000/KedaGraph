@@ -122,12 +122,12 @@ static inline uint32_t* renumber(const char* input, const char* output, uint32_t
 
     uint64_t processed = 0;
     for (int i = 0; i < threads; i++) {
-        printf("thread %d processed %lu bytes\n", i, channelList[i].readBytes);
+        // printf("thread %d processed %lu bytes\n", i, channelList[i].readBytes);
         processed += channelList[i].readBytes;
     }
     free(channelList);
 
-    printf("read %lu bytes\n", processed);
+    // printf("read %lu bytes\n", processed);
 
     // STEP2: sorting
     // inDegree/outDegree in increasing order
