@@ -1,43 +1,26 @@
-#include <pthread.h>
 #include <stdio.h>
 
 #include "../core/bitmap.h"
 #include "../core/graph.h"
-#include "../core/stack.h"
 #include "../core/time.h"
-#include "../core/util.h"
 #include "../core/vector.h"
-
-const char* LiveJournal = "/home/inhpc/Documents/data/cgraph/LiveJournal_p8/";
-const char* Twitter2010 = "/home/inhpc/Documents/data/cgraph/Twitter2010_p48/";
-const char* LiveJournalHDD = "/mnt/7AE2D5D5E2D595AB/data/cgraph/LiveJournal_p4/";
-const char* Twitter2010HDD = "/mnt/7AE2D5D5E2D595AB/data/cgraph/Twitter2010_p48/";
-const char* Twitter2010HDDWithoutReindex32 = "/mnt/7AE2D5D5E2D595AB/data/cgraph/twitter2010_p32_without_reindex/";
 
 typedef struct {
     graph_t* graph;
-    int activity;
     vector_t label;
     vector_t* degree;
-    stack_t* restrict offsets;
     bitmap_t activitiesReader;
     bitmap_t activitiesWriter;
-    pthread_mutex_t lock;
 } WCCChannel;
-
-extern inline int getVertexIDInWhichOffset(const stack_t* restrict s, uint32_t v) {
-    for (int i = 1; i < s->len; i++) {
-        OffsetV* off = stack_read(s, i);
-        if (off->startVertexID > v) {
-            return i - 1;
-        }
-    }
-    return s->len - 1;
-}
 
 extern inline bool scheduler(const OffsetV* restrict off, void* restrict channel) {
     WCCChannel* restrict ch = channel;
-    return bitmap_get(&ch->activitiesReader, off->offsetID) > 0;
+    for (uint32_t v = off->startVertexID; v <= off->endVertexID; v++) {
+        if (bitmap_get(&ch->activitiesReader, v) > 0) {
+            return true;
+        }
+    }
+    return false;
 }
 
 extern inline void fv(uint32_t vertex, const uint32_t* vertexList, int inEdgesLen, int outEdgesLen, const void* edgeWeight, void* channel) {
@@ -52,6 +35,7 @@ extern inline void fv(uint32_t vertex, const uint32_t* vertexList, int inEdgesLe
             minLabelU = labelU;
         }
     }
+
     if (labelVertex != minLabelU) {
         vector_atomic_set_uint32(&ch->label, vertex, minLabelU);
         labelVertex = minLabelU;
@@ -60,25 +44,23 @@ extern inline void fv(uint32_t vertex, const uint32_t* vertexList, int inEdgesLe
     vertexList += inEdgesLen;
 
     // process outEdges
-    int activity = 0;
     for (uint32_t i = 0; i < outEdgesLen; i++) {
         uint32_t v = vertexList[i];
         uint32_t labelV = vector_get_uint32(&ch->label, v);
         if (labelVertex < labelV) {
             vector_atomic_set_uint32(&ch->label, v, labelVertex);
-            activity++;
-            // convert v to offsetID
-            int id = getVertexIDInWhichOffset(ch->offsets, v);
-            bitmap_set(&ch->activitiesWriter, id);
+            bitmap_atomic_set(&ch->activitiesWriter, v);
         }
     }
-    pthread_mutex_lock(&ch->lock);
-    ch->activity = ch->activity + activity;
-    pthread_mutex_unlock(&ch->lock);
 }
 
-int main() {
-    const char* input = Twitter2010HDDWithoutReindex32;
+int main(int argc, char** argv) {
+    if (argc != 3) {
+        printf("%s [graph] [threads]\n", argv[0]);
+        return 0;
+    }
+    char* input = argv[1];
+    int threads = atoi(argv[2]);
 
     graph_t g;
     graph_init(&g, input, Compress_Simple8b2);
@@ -88,13 +70,11 @@ int main() {
     graph_get_outdegree(&g, &outDegree);
 
     vertex_streamer_t streamer;
-    vertex_streamer_init(&streamer, &g, &inDegree, &outDegree, 8);
+    vertex_streamer_init(&streamer, &g, &inDegree, &outDegree, threads);
 
     int iteration = 0;
     WCCChannel channel = {
         .graph = &g,
-        .activity = g.Vertices,
-        .offsets = &streamer.offsets,
     };
 
     vector_init(&channel.label, "", true, g.Vertices, 4);
@@ -106,22 +86,16 @@ int main() {
     }
     vector_destroy(&nto);
 
-    bitmap_init(&channel.activitiesReader, streamer.offsets.len);
-    bitmap_init(&channel.activitiesWriter, streamer.offsets.len);
+    bitmap_init(&channel.activitiesReader, g.Vertices);
+    bitmap_init(&channel.activitiesWriter, g.Vertices);
     bitmap_set_all(&channel.activitiesReader);
 
-    pthread_mutex_init(&channel.lock, NULL);
-
     double start = time_now();
-    while (channel.activity > 0) {
-        printf("%7d: %d\n", iteration, channel.activity);
-        channel.activity = 0;
+    while (bitmap_get_set_bits(&channel.activitiesReader) > 0) {
+        printf("%7d: %d\n", iteration, bitmap_get_set_bits(&channel.activitiesReader));
         vertex_streamer_foreach(&streamer, scheduler, fv, &channel);
-
-        // swap activitiesReader and activitiesWriter
-        bitmap_t tmp = channel.activitiesReader;
-        channel.activitiesReader = channel.activitiesWriter;
-        channel.activitiesWriter = tmp;
+        bitmap_swap(&channel.activitiesReader, &channel.activitiesWriter);
+        bitmap_clear_all(&channel.activitiesWriter);
         iteration++;
     }
     double took = time_since(start);
@@ -136,16 +110,12 @@ int main() {
     vector_destroy(&inDegree);
     vector_destroy(&outDegree);
 
-    // LiveJournal  397380   / 388749   (after remap)
-    // Twitter2010 6271207   / 6030533  (after remap)
-
     printf("bitmap counter wcc: %d took: %fs\n", bitmap_get_set_bits(&counter), took);
 
     vertex_streamer_destroy(&streamer);
     bitmap_destroy(&channel.activitiesReader);
     bitmap_destroy(&channel.activitiesWriter);
     bitmap_destroy(&counter);
-    pthread_mutex_destroy(&channel.lock);
     graph_destroy(&g);
     return 0;
 }
