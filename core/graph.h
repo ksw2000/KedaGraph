@@ -20,7 +20,6 @@ typedef struct weighted_edge_t {
 
 typedef enum compression_scheme_t {
     Compress_None,
-    Compress_VarLen3,
     Compress_Simple8b2,
 } compression_scheme_t;
 
