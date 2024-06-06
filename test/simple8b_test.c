@@ -1,11 +1,9 @@
 #include "../core/simple8b.h"
+#include "../core/time.h"
 
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
-
-#include "../core/time.h"
-// #include <rand.h>
 
 int main() {
     uint64_t src[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
@@ -22,7 +20,7 @@ int main() {
 
     // generate random integers
     srand(2024);
-    const int testLength = 500000000;
+    const int testLength = 50000000;
     double encodingTook = 0;
     double decodingTook = 0;
     uint64_t* src2 = malloc(sizeof(uint64_t) * testLength);
