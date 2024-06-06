@@ -111,7 +111,9 @@ int main(int argc, char** argv) {
     memory = memory * GB - vector_size(&channel.degree) - vector_size(&channel.pagerank) -
              vector_size(&channel.sum) - vector_size(&channel.sumSecond) - 8 * config.IOSIZE;
     memory = memory * 0.7;
-
+    if (memory < 0) {
+        memory = 0;
+    }
     printf("memory: %.2f MB\n", memory / 1024.0 / 1024.0);
 
     advanced_streamer_t streamer;
@@ -154,24 +156,24 @@ int main(int argc, char** argv) {
 
     printf("%d iterations of pagerank took %.2f seconds\n", iterations, time_since(start));
 
-    // print the previous 10 pagerank value
+    // print the first 10 pagerank value
     for (int i = 0; i < 10; i++) {
         printf("[%2d] %.4f\n", i, vector_get_float(&channel.pagerank, (uint32_t)i));
     }
 
-    vector_t otn;
-    graph_get_old_vertex_id_to_new_vertex_id(&g, &otn);
-    vector_t pagerank2;
-    char* pagerank2Fn = util_join_path(input, "pagerank.ori.vector4");
-    vector_init(&pagerank2, pagerank2Fn, true, g.Vertices, sizeof(float));
-    free(pagerank2Fn);
-    for (int i = 0; i < g.Vertices; i++) {
-        vector_set_float(&pagerank2, i, vector_get_float(&channel.pagerank, vector_get_uint32(&otn, i)));
-    }
-    vector_in_mem_to_mmap(&pagerank2);
+    // vector_t otn;
+    // graph_get_old_vertex_id_to_new_vertex_id(&g, &otn);
+    // vector_t pagerank2;
+    // char* pagerank2Fn = util_join_path(input, "pagerank.ori.vector4");
+    // vector_init(&pagerank2, pagerank2Fn, true, g.Vertices, sizeof(float));
+    // free(pagerank2Fn);
+    // for (int i = 0; i < g.Vertices; i++) {
+    //     vector_set_float(&pagerank2, i, vector_get_float(&channel.pagerank, vector_get_uint32(&otn, i)));
+    // }
+    // vector_in_mem_to_mmap(&pagerank2);
 
-    vector_destroy(&pagerank2);
-    vector_destroy(&otn);
+    // vector_destroy(&pagerank2);
+    // vector_destroy(&otn);
 
     // free the allocated memory
     advanced_streamer_destroy(&streamer);
